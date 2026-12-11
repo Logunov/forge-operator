@@ -18,9 +18,11 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"time"
 
 	g "code.gitea.io/sdk/gitea"
 	corev1 "k8s.io/api/core/v1"
@@ -36,13 +38,19 @@ const reasonAdminPasswordRequired = "AdminPasswordRequired"
 
 // missingCapability is a forge or connection lacking what the spec needs.
 // It isn't retried on a backoff: the User reports it and waits for its spec,
-// the Forge or the connection to change.
+// the Forge or the connection to change, and checks again every
+// missingCapabilityRecheck for a forge behind a connection being upgraded.
 type missingCapability struct {
 	reason  string
 	message string
 }
 
 func (m *missingCapability) Error() string { return m.message }
+
+// missingCapabilityRecheck is how often a User reporting a missingCapability
+// asks the forge again. An upgrade of a forge the operator reaches through
+// a connection changes nothing it watches.
+const missingCapabilityRecheck = time.Hour
 
 // botPasswordLength is the length of the random password a bot's account
 // is created with, and which nobody keeps.
@@ -248,4 +256,41 @@ func (r *userSync) syncBotType(ctx context.Context, user *hyperv1.User) error {
 		return fmt.Errorf("making the account a bot: %w", err)
 	}
 	return nil
+}
+
+// editUser sends an admin edit of the user's account. On a forge with the
+// bot type, a bot's edit leaves out login_name and source_id, and an empty
+// password: Gitea 28 refuses them in a request that sets the bot type, a
+// bot has no login name or source of its own, and those releases, like
+// Forgejo, no longer require them. Older Gitea requires login_name, so
+// everyone else's edit goes through the SDK unchanged.
+func (r *userSync) editUser(ctx context.Context, user *hyperv1.User, opt g.EditUserOption) error {
+	if user.Spec.Bot {
+		f, err := r.forgeInfo()
+		if err != nil {
+			return err
+		}
+		if f.botType {
+			body, err := json.Marshal(opt)
+			if err != nil {
+				return err
+			}
+			patch := map[string]any{}
+			if err := json.Unmarshal(body, &patch); err != nil {
+				return err
+			}
+			for _, k := range []string{"login_name", "source_id", "password"} {
+				delete(patch, k)
+			}
+			for k, v := range patch {
+				if v == nil {
+					delete(patch, k)
+				}
+			}
+			_, err = r.caller()(ctx, http.MethodPatch, "/api/v1/admin/users/"+url.PathEscape(user.Name), patch, nil)
+			return err
+		}
+	}
+	_, err := r.h.AdminEditUser(user.Name, opt)
+	return err
 }

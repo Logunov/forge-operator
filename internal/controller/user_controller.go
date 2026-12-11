@@ -140,13 +140,28 @@ func (r *UserReconciler) reconcileUser(ctx context.Context, user *hyperv1.User) 
 	// A failing token or Actions setting marks the User not Ready but
 	// doesn't hold back the import of other forge accounts.
 	err = s.syncUserSettings(ctx, user)
-	if err == nil && s.missing != nil {
-		markCondition(user, &user.Status.Conditions, conditionReady, metav1.ConditionFalse, s.missing.reason, s.missing.message)
-	} else {
+	res := s.markSynced(user, err)
+	return res, errors.Join(err, s.importUsers(ctx, user))
+}
+
+// markSynced sets the User's Ready condition from the outcome of syncing
+// its settings, err, and what the forge was found to lack.
+func (s *userSync) markSynced(user *hyperv1.User, err error) ctrl.Result {
+	switch {
+	case s.missing == nil:
 		markReadyCondition(user, &user.Status.Conditions, err, metav1.ConditionTrue, reasonSynced,
 			"the account exists in the forge and matches the spec")
+		return ctrl.Result{}
+	case err == nil:
+		markCondition(user, &user.Status.Conditions, conditionReady, metav1.ConditionFalse, s.missing.reason, s.missing.message)
+	default:
+		// Report both, so the missing capability isn't hidden until the
+		// other error is fixed.
+		markReadyCondition(user, &user.Status.Conditions, errors.Join(err, s.missing), "", "", "")
 	}
-	return ctrl.Result{}, errors.Join(err, s.importUsers(ctx, user))
+	// Nothing the operator watches changes when a forge behind a
+	// connection is upgraded, so check again now and then.
+	return ctrl.Result{RequeueAfter: missingCapabilityRecheck}
 }
 
 // importUsers creates a User for each forge account that has none, in the
@@ -273,7 +288,7 @@ func (r *userSync) upsertUser(ctx context.Context, user *hyperv1.User) error {
 		}
 		if !compareUsers(want, fetched) {
 			logger.Info("updating user", "user", user.Name, "instance", user.Spec.Instance.Name)
-			if _, err := r.h.AdminEditUser(user.Name, g.EditUserOption{
+			if err := r.editUser(ctx, user, g.EditUserOption{
 				Email:      &user.Spec.Email,
 				FullName:   &user.Spec.FullName,
 				LoginName:  loginName,
@@ -315,7 +330,7 @@ func (r *userSync) upsertUser(ctx context.Context, user *hyperv1.User) error {
 		return err
 	}
 	if created != nil && (!created.IsActive || user.Spec.Bot) {
-		if _, err := r.h.AdminEditUser(user.Name, g.EditUserOption{
+		if err := r.editUser(ctx, user, g.EditUserOption{
 			LoginName:  loginName,
 			Active:     new(true),
 			Restricted: restricted,

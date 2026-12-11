@@ -24,6 +24,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// userAgent identifies the operator's own requests in the forge's access
+// log. It carries no version: this package can't see the build's, and a
+// fixed one would be wrong in every release but one.
+const userAgent = "forge-operator"
+
 type Client struct {
 	*gitea.Client
 	Instance   *hyperv1.Forge
@@ -258,7 +263,7 @@ func (c *Client) Get(url string) (resp *http.Response, err error) {
 		return nil, err
 	}
 
-	req.Header.Set("User-Agent", "forge-operator/0.1.0")
+	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Authorization", "token "+c.token)
 
 	return c.httpClient.Do(req)
@@ -270,7 +275,7 @@ func (c *Client) GetJSON(url string) (resp *http.Response, err error) {
 		return nil, err
 	}
 
-	req.Header.Set("User-Agent", "forge-operator/0.1.0")
+	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Authorization", "token "+c.token)
 	req.Header.Set("Accept", "application/json")
 
@@ -286,7 +291,7 @@ func (c *Client) Post(url, contentType string, body io.Reader) (resp *http.Respo
 	}
 
 	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("User-Agent", "forge-operator/0.1.0")
+	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Authorization", "token "+c.token)
 
 	return c.httpClient.Do(req)
@@ -294,7 +299,7 @@ func (c *Client) Post(url, contentType string, body io.Reader) (resp *http.Respo
 }
 
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
-	req.Header.Set("User-Agent", "forge-operator/0.1.0")
+	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Authorization", "token "+c.token)
 	return c.httpClient.Do(req) // #nosec G704
 
@@ -306,7 +311,7 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 // password.
 func (c *Client) DoAs(user, password string) func(*http.Request) (*http.Response, error) {
 	return func(req *http.Request) (*http.Response, error) {
-		req.Header.Set("User-Agent", "forge-operator/0.1.0")
+		req.Header.Set("User-Agent", userAgent)
 		req.SetBasicAuth(user, password)
 		return c.httpClient.Do(req) // #nosec G704
 	}

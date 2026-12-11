@@ -224,11 +224,9 @@ var _ = Describe("Forge controllers", func() {
 					u, _, err := api.GetUserInfo(bot)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(u.IsActive).To(BeTrue())
-					// GetUserInfo leaves restricted out for other users; the
-					// admin list has it.
-					listed, _, err := api.AdminListUsers(g.AdminListUsersOptions{})
-					Expect(err).NotTo(HaveOccurred())
-					Expect(listed).To(ContainElement(SatisfyAll(HaveField("UserName", bot), HaveField("Restricted", true))))
+					// The operator compares restricted from this same call, so
+					// it must report it for another user.
+					Expect(u.Restricted).To(BeTrue())
 					Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key(bot+"-password"), &corev1.Secret{}))).To(BeTrue(),
 						"a bot has no password Secret")
 
@@ -245,8 +243,14 @@ var _ = Describe("Forge controllers", func() {
 					var acct struct {
 						Type string `json:"type"`
 					}
-					resp, err := http.Get(f.URL + "/api/v1/users/" + bot + "?token=" + f.Token)
+					// The token goes in a header: Gitea 1.23 and later ignore
+					// it in the query.
+					req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL+"/api/v1/users/"+bot, nil)
 					Expect(err).NotTo(HaveOccurred())
+					req.Header.Set("Authorization", "token "+f.Token)
+					resp, err := http.DefaultClient.Do(req)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(resp.StatusCode).To(Equal(http.StatusOK))
 					Expect(json.NewDecoder(resp.Body).Decode(&acct)).To(Succeed())
 					_ = resp.Body.Close()
 					v, _, err := api.ServerVersion()

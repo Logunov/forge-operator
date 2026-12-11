@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -46,10 +47,12 @@ var _ = Describe("User bots", func() {
 		adminToks  = "/api/v1/admin/users/" + name + "/tokens"
 	)
 	const botToken = "agent"
+	// emailField is the account's email in the forge's JSON.
+	const emailField = "email"
 	email := name + "@noreply.example.com"
 	// account is the bot's account as the forge reports it, with fields.
 	account := func(fields map[string]any) map[string]any {
-		acct := map[string]any{"login": name, "email": email, "active": true, "restricted": true}
+		acct := map[string]any{"login": name, emailField: email, "active": true, "restricted": true}
 		maps.Copy(acct, fields)
 		return acct
 	}
@@ -203,6 +206,36 @@ var _ = Describe("User bots", func() {
 			Entry("Forgejo 17, which can't set it", forgejo17,
 				account(nil), nil),
 		)
+
+		DescribeTable("edits a bot's account without a login name or source where the forge has the bot type",
+			func(info forgeInfo, acct map[string]any, wantLoginName bool) {
+				f := newFakeGitea(map[string]fakeResponse{
+					getUser:  {http.StatusOK, acct},
+					listKeys: {http.StatusOK, []*g.PublicKey{}},
+					editUser: {http.StatusOK, echoRequest{}},
+				})
+				defer f.Close()
+
+				Expect(syncFor(f, info, nil).upsertUser(ctx, bot())).To(Succeed())
+				w := f.writes()
+				Expect(w).To(HaveLen(1))
+				Expect(w[0].body).To(HaveKeyWithValue(emailField, email))
+				if wantLoginName {
+					// Older Gitea requires login_name.
+					Expect(w[0].body).To(HaveKeyWithValue("login_name", name))
+					return
+				}
+				Expect(w[0].body).NotTo(HaveKey("login_name"))
+				Expect(w[0].body).NotTo(HaveKey("source_id"))
+				Expect(w[0].body).NotTo(HaveKey("password"))
+			},
+			Entry("Gitea 28, already a bot", gitea28,
+				account(map[string]any{"type": "Bot", emailField: "old@example.com"}), false),
+			Entry("Forgejo 18, already a bot", forgejo18,
+				account(map[string]any{"is_bot": true, emailField: "old@example.com"}), false),
+			Entry("Gitea 1.27", gitea127,
+				account(map[string]any{emailField: "old@example.com"}), true),
+		)
 	})
 
 	Describe("tokens", func() {
@@ -259,6 +292,21 @@ var _ = Describe("User bots", func() {
 			Expect(s.missing).To(MatchError(ContainSubstring("through a connection")))
 			Expect(s.missing.reason).To(Equal(reasonAdminPasswordRequired))
 			Expect(f.writes()).To(BeEmpty())
+
+			// Ready says so, and the User checks again later, since an
+			// upgrade of a forge behind a connection changes nothing watched.
+			res := s.markSynced(u, nil)
+			Expect(res.RequeueAfter).To(Equal(missingCapabilityRecheck))
+			ready := meta.FindStatusCondition(u.Status.Conditions, conditionReady)
+			Expect(ready).NotTo(BeNil())
+			Expect(ready.Reason).To(Equal(reasonAdminPasswordRequired))
+
+			// Another failure doesn't hide it.
+			res = s.markSynced(u, errors.New("actions variables: boom"))
+			Expect(res.RequeueAfter).To(Equal(missingCapabilityRecheck))
+			ready = meta.FindStatusCondition(u.Status.Conditions, conditionReady)
+			Expect(ready.Reason).To(Equal(reasonSyncFailed))
+			Expect(ready.Message).To(SatisfyAll(ContainSubstring("boom"), ContainSubstring("through a connection")))
 		})
 
 		It("creates a bot's token and writes it to the token Secret", func() {
