@@ -1726,6 +1726,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `bot` _boolean_ | bot makes an account for a program, such as an agent, rather than a<br />person. Nobody can sign in to it: the operator gives it a random<br />password that it doesn't keep, and mints its tokens with the forge's<br />admin account. The account is a restricted user, which sees only the<br />orgs, teams and repositories it is given, and whose PRs from forks<br />always wait for approval before their workflows run. On Gitea 28 and<br />later it also has Gitea's bot type. A bot can't have password,<br />sourceId, loginName or admin, and its email should be an address<br />nobody receives mail at, since a forge with mail configured lets<br />whoever reads it reset the password. Changing bot on an existing User<br />is refused: create a new User. |  | Optional: \{\} <br /> |
 | `email` _string_ | email is the user's email address. |  | MaxLength: 254 <br />MinLength: 3 <br />Pattern: `^[^@\s]+@[^@\s]+$` <br />Required: \{\} <br /> |
 | `fullName` _string_ | fullName is the user's display name. |  | MaxLength: 100 <br />Optional: \{\} <br /> |
 | `sendNotify` _boolean_ | sendNotify emails the user when the account is created. | false | Optional: \{\} <br /> |
@@ -1736,7 +1737,7 @@ _Appears in:_
 | `password` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | password is the Secret key holding the user's password, read when the<br />account is created. If the Secret doesn't exist the operator creates it<br />with a random password. The name defaults to "<user>-password" and the<br />key to "password". |  | Optional: \{\} <br /> |
 | `sshkeys` _string array_ | sshkeys are public SSH keys added to the account. Keys the operator<br />added are removed once the list drops them; keys the user added in the<br />forge are left alone. |  | Optional: \{\} <br /> |
 | `actions` _[ActionsSpec](#actionsspec)_ | actions sets the user's Actions secrets and variables, which the<br />user's own repositories can use. |  | Optional: \{\} <br /> |
-| `tokens` _[AccessToken](#accesstoken) array_ | tokens are access tokens for the user, each written to a Secret. The<br />forge only creates a token for the user signing in with its password,<br />so a user with a sourceId can't have tokens. Each token needs a<br />Secret of its own. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
+| `tokens` _[AccessToken](#accesstoken) array_ | tokens are access tokens for the user, each written to a Secret. The<br />forge only creates a token for the user signing in with its password,<br />so a user with a sourceId can't have tokens. A bot's tokens are<br />minted with the forge's admin account instead. Each token needs a<br />Secret of its own. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
 | `instance` _[InstanceType](#instancetype)_ | instance is the Gitea to create the user in. |  | Required: \{\} <br /> |
 
 

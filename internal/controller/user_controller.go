@@ -51,6 +51,17 @@ type UserReconciler struct {
 type userSync struct {
 	*UserReconciler
 	h *hclient.Client
+	// api sends the API calls the SDK lacks, as the admin; callerFor(h)
+	// when nil.
+	api forgeCaller
+	// basic, when set, replaces signing in to the forge with a password,
+	// for tests.
+	basic func(user, password string) forgeCaller
+	// forge is the forge's version and capabilities, once asked for.
+	forge *forgeInfo
+	// missing is what the forge lacks for the spec, which makes the User
+	// not Ready without an error.
+	missing *missingCapability
 }
 
 const userFinalizer = "user.hyperspike.io/finalizer"
@@ -129,8 +140,12 @@ func (r *UserReconciler) reconcileUser(ctx context.Context, user *hyperv1.User) 
 	// A failing token or Actions setting marks the User not Ready but
 	// doesn't hold back the import of other forge accounts.
 	err = s.syncUserSettings(ctx, user)
-	markReadyCondition(user, &user.Status.Conditions, err, metav1.ConditionTrue, reasonSynced,
-		"the account exists in the forge and matches the spec")
+	if err == nil && s.missing != nil {
+		markCondition(user, &user.Status.Conditions, conditionReady, metav1.ConditionFalse, s.missing.reason, s.missing.message)
+	} else {
+		markReadyCondition(user, &user.Status.Conditions, err, metav1.ConditionTrue, reasonSynced,
+			"the account exists in the forge and matches the spec")
+	}
 	return ctrl.Result{}, errors.Join(err, s.importUsers(ctx, user))
 }
 
@@ -218,6 +233,11 @@ func compareUsers(u1, u2 *g.User) bool {
 	if u1.IsActive != u2.IsActive {
 		return false
 	}
+	// Only bots are made restricted; whether anyone else is is left to the
+	// forge's admins.
+	if u1.Restricted && !u2.Restricted {
+		return false
+	}
 	return true
 }
 
@@ -234,11 +254,18 @@ func (r *userSync) upsertUser(ctx context.Context, user *hyperv1.User) error {
 	// Users the operator manages are always active. Gitea and Forgejo create
 	// admin-API users active, but older releases, or an admin in the web UI,
 	// can leave one inactive, and it then can't sign in.
+	// A bot is a restricted user: it sees only what it is given, and the
+	// forges always ask for approval before running its fork PRs' workflows.
 	want := &g.User{
-		Email:    user.Spec.Email,
-		FullName: user.Spec.FullName,
-		IsAdmin:  user.Spec.Admin,
-		IsActive: true,
+		Email:      user.Spec.Email,
+		FullName:   user.Spec.FullName,
+		IsAdmin:    user.Spec.Admin,
+		IsActive:   true,
+		Restricted: user.Spec.Bot,
+	}
+	var restricted *bool
+	if user.Spec.Bot {
+		restricted = new(true)
 	}
 	if fetched != nil && res.StatusCode == 200 {
 		if err := r.reconcileSSHKeys(user); err != nil {
@@ -247,19 +274,29 @@ func (r *userSync) upsertUser(ctx context.Context, user *hyperv1.User) error {
 		if !compareUsers(want, fetched) {
 			logger.Info("updating user", "user", user.Name, "instance", user.Spec.Instance.Name)
 			if _, err := r.h.AdminEditUser(user.Name, g.EditUserOption{
-				Email:     &user.Spec.Email,
-				FullName:  &user.Spec.FullName,
-				LoginName: loginName,
-				Admin:     new(user.Spec.Admin),
-				Active:    new(true),
+				Email:      &user.Spec.Email,
+				FullName:   &user.Spec.FullName,
+				LoginName:  loginName,
+				Admin:      new(user.Spec.Admin),
+				Active:     new(true),
+				Restricted: restricted,
 			}); err != nil {
 				logger.Error(err, "failed to update user", "user", user.Name)
 				return err
 			}
 		}
+		if user.Spec.Bot {
+			return r.syncBotType(ctx, user)
+		}
 		return nil
 	}
-	pw, err := r.password(ctx, user)
+	var pw string
+	if user.Spec.Bot {
+		// Nobody keeps a bot's password, so nobody can sign in to it.
+		pw, err = randString(botPasswordLength)
+	} else {
+		pw, err = r.password(ctx, user)
+	}
 	if err != nil {
 		return err
 	}
@@ -277,12 +314,18 @@ func (r *userSync) upsertUser(ctx context.Context, user *hyperv1.User) error {
 		logger.Error(err, "failed to create user", "user", user.Name)
 		return err
 	}
-	if created != nil && !created.IsActive {
+	if created != nil && (!created.IsActive || user.Spec.Bot) {
 		if _, err := r.h.AdminEditUser(user.Name, g.EditUserOption{
-			LoginName: loginName,
-			Active:    new(true),
+			LoginName:  loginName,
+			Active:     new(true),
+			Restricted: restricted,
 		}); err != nil {
 			logger.Error(err, "failed to activate user", "user", user.Name)
+			return err
+		}
+	}
+	if user.Spec.Bot {
+		if err := r.syncBotType(ctx, user); err != nil {
 			return err
 		}
 	}

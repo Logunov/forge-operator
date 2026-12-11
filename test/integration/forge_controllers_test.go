@@ -20,6 +20,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -29,6 +30,7 @@ import (
 
 	g "code.gitea.io/sdk/gitea"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -95,7 +97,10 @@ var _ = Describe("Forge controllers", func() {
 
 				Expect(k8sClient.Create(ctx, &corev1.Secret{
 					ObjectMeta: metav1.ObjectMeta{Name: instanceName + "-admin", Namespace: ns},
-					Data:       map[string][]byte{"token": []byte(f.Token)},
+					// The operator's <forge>-admin Secret also holds the admin's
+					// password, which mints bots' tokens on Gitea.
+					Data: map[string][]byte{"token": []byte(f.Token),
+						"username": []byte(forgeAdmin), adminPasswordKey: []byte(forgeAdminPW)},
 				})).To(Succeed())
 
 				scheme := k8sClient.Scheme()
@@ -194,6 +199,67 @@ var _ = Describe("Forge controllers", func() {
 					Expect(secret.Data).To(HaveKeyWithValue("password", Not(BeEmpty())))
 					_, _, err := api.GetUserInfo("bob")
 					Expect(err).NotTo(HaveOccurred())
+				})
+			})
+
+			Describe("Bot", func() {
+				const bot = "agent-bot"
+				It("creates a restricted account nobody signs in to, with tokens the admin mints", func() {
+					Expect(k8sClient.Create(ctx, &hyperv1.User{
+						ObjectMeta: metav1.ObjectMeta{Name: bot, Namespace: ns},
+						Spec: hyperv1.UserSpec{
+							Bot:      true,
+							Email:    bot + "@noreply.example.com",
+							Instance: instance(),
+							Tokens:   []hyperv1.AccessToken{{Name: "agent", Scopes: []string{"write:repository", "read:user"}}},
+						},
+					})).To(Succeed())
+
+					mustReconcile(ctx, users, key(bot))
+
+					user := &hyperv1.User{}
+					Expect(k8sClient.Get(ctx, key(bot), user)).To(Succeed())
+					Expect(meta.IsStatusConditionTrue(user.Status.Conditions, "Ready")).To(BeTrue(), "%v", user.Status.Conditions)
+
+					u, _, err := api.GetUserInfo(bot)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(u.IsActive).To(BeTrue())
+					// GetUserInfo leaves restricted out for other users; the
+					// admin list has it.
+					listed, _, err := api.AdminListUsers(g.AdminListUsersOptions{})
+					Expect(err).NotTo(HaveOccurred())
+					Expect(listed).To(ContainElement(SatisfyAll(HaveField("UserName", bot), HaveField("Restricted", true))))
+					Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key(bot+"-password"), &corev1.Secret{}))).To(BeTrue(),
+						"a bot has no password Secret")
+
+					// The token works, and acts as the bot.
+					secret := &corev1.Secret{}
+					Expect(k8sClient.Get(ctx, key(bot+"-agent-token"), secret)).To(Succeed())
+					as, err := g.NewClient(f.URL, g.SetToken(string(secret.Data["token"])))
+					Expect(err).NotTo(HaveOccurred())
+					me, _, err := as.GetMyUserInfo()
+					Expect(err).NotTo(HaveOccurred())
+					Expect(me.UserName).To(Equal(bot))
+
+					// Gitea 28 and later give the account the bot type.
+					var acct struct {
+						Type string `json:"type"`
+					}
+					resp, err := http.Get(f.URL + "/api/v1/users/" + bot + "?token=" + f.Token)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(json.NewDecoder(resp.Body).Decode(&acct)).To(Succeed())
+					_ = resp.Body.Close()
+					v, _, err := api.ServerVersion()
+					Expect(err).NotTo(HaveOccurred())
+					if kind.name == "gitea" && !strings.HasPrefix(v, "1.") {
+						Expect(acct.Type).To(Equal("Bot"))
+					}
+
+					// Deleting the User revokes the token with the account.
+					Expect(k8sClient.Delete(ctx, user)).To(Succeed())
+					mustReconcile(ctx, users, key(bot))
+					_, _, err = as.GetMyUserInfo()
+					Expect(err).To(HaveOccurred())
 				})
 			})
 
@@ -1084,6 +1150,9 @@ func teamID(api *g.Client, org, name string) int64 {
 // for a dependency, return early on the first pass.
 // adminTokenKey is the key of the Secrets holding forge tokens.
 const adminTokenKey = "token"
+
+// adminPasswordKey is the key of the admin's password in <forge>-admin.
+const adminPasswordKey = "password"
 
 func mustReconcile(ctx context.Context, r reconcile.Reconciler, name types.NamespacedName) {
 	GinkgoHelper()

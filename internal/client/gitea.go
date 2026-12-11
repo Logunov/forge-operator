@@ -299,3 +299,15 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	return c.httpClient.Do(req) // #nosec G704
 
 }
+
+// DoAs sends req signed in as user with password, rather than with the
+// admin token. A site admin minting another user's access tokens needs it:
+// the forges create and delete tokens only for a request signed in with a
+// password.
+func (c *Client) DoAs(user, password string) func(*http.Request) (*http.Response, error) {
+	return func(req *http.Request) (*http.Response, error) {
+		req.Header.Set("User-Agent", "forge-operator/0.1.0")
+		req.SetBasicAuth(user, password)
+		return c.httpClient.Do(req) // #nosec G704
+	}
+}

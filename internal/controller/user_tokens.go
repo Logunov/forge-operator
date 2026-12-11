@@ -78,24 +78,6 @@ func (r *userSync) asUser(ctx context.Context, user *hyperv1.User) (*g.Client, e
 	return r.h.AsUser(ctx, user.Name, pw)
 }
 
-func listTokens(h *g.Client) (map[string]*g.AccessToken, error) {
-	tokens := map[string]*g.AccessToken{}
-	for page := 1; ; page++ {
-		batch, _, err := h.ListAccessTokens(g.ListAccessTokensOptions{
-			ListOptions: g.ListOptions{Page: page, PageSize: giteaPageSize},
-		})
-		if err != nil {
-			return nil, fmt.Errorf("listing access tokens as the user: %w", err)
-		}
-		for _, t := range batch {
-			tokens[t.Name] = t
-		}
-		if len(batch) < giteaPageSize {
-			return tokens, nil
-		}
-	}
-}
-
 // heldToken is the forge token a token Secret holds.
 type heldToken struct {
 	// ok is set when the Secret exists and holds a token.
@@ -155,11 +137,15 @@ func (r *userSync) syncTokens(ctx context.Context, user *hyperv1.User) error {
 	if len(user.Spec.Tokens) == 0 && len(user.Status.Tokens) == 0 {
 		return nil
 	}
-	h, err := r.asUser(ctx, user)
+	h, err := r.tokensFor(ctx, user)
+	if missing, ok := errors.AsType[*missingCapability](err); ok {
+		r.missing = missing
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	existing, err := listTokens(h)
+	existing, err := h.list(ctx)
 	if err != nil {
 		return err
 	}
@@ -192,7 +178,7 @@ func (r *userSync) syncTokens(ctx context.Context, user *hyperv1.User) error {
 	return errors.Join(errs...)
 }
 
-func (r *userSync) syncToken(ctx context.Context, h *g.Client, user *hyperv1.User, t *hyperv1.AccessToken,
+func (r *userSync) syncToken(ctx context.Context, h tokenAPI, user *hyperv1.User, t *hyperv1.AccessToken,
 	existing map[string]*g.AccessToken) error {
 	secretName := tokenSecretName(user, t)
 	i := slices.IndexFunc(user.Status.Tokens, func(st hyperv1.AccessTokenStatus) bool { return st.Name == t.Name })
@@ -230,22 +216,18 @@ func (r *userSync) syncToken(ctx context.Context, h *g.Client, user *hyperv1.Use
 	}
 
 	if forge != nil {
-		if resp, err := h.DeleteAccessToken(forge.ID); err != nil && !isNotFound(resp) {
+		if err := h.remove(ctx, forge.ID); err != nil {
 			return fmt.Errorf("deleting the old token: %w", err)
 		}
 		delete(existing, t.Name)
 	}
-	scopes := make([]g.AccessTokenScope, 0, len(t.Scopes))
-	for _, s := range t.Scopes {
-		scopes = append(scopes, g.AccessTokenScope(s))
-	}
-	created, _, err := h.CreateAccessToken(g.CreateAccessTokenOption{Name: t.Name, Scopes: scopes})
+	created, err := h.create(ctx, t.Name, t.Scopes)
 	if err != nil {
 		return fmt.Errorf("creating: %w", err)
 	}
 	if err := r.writeTokenSecret(ctx, user, secretName, created, t.Scopes); err != nil {
 		// The token can't be shown again; don't leave it behind.
-		_, _ = h.DeleteAccessToken(created.ID)
+		_ = h.remove(ctx, created.ID)
 		return fmt.Errorf("writing secret %s: %w", secretName, err)
 	}
 	log.FromContext(ctx).Info("created access token", "user", user.Name, "token", t.Name, "secret", secretName)
@@ -298,10 +280,10 @@ func (r *UserReconciler) deleteTokenSecret(ctx context.Context, user *hyperv1.Us
 }
 
 // revokeToken deletes a token the operator created, and its Secret.
-func (r *userSync) revokeToken(ctx context.Context, h *g.Client, user *hyperv1.User, st hyperv1.AccessTokenStatus,
+func (r *userSync) revokeToken(ctx context.Context, h tokenAPI, user *hyperv1.User, st hyperv1.AccessTokenStatus,
 	existing map[string]*g.AccessToken) error {
 	if t, ok := existing[st.Name]; ok && (st.ID == 0 || t.ID == st.ID) {
-		if resp, err := h.DeleteAccessToken(t.ID); err != nil && !isNotFound(resp) {
+		if err := h.remove(ctx, t.ID); err != nil {
 			return fmt.Errorf("deleting: %w", err)
 		}
 	}
@@ -315,11 +297,11 @@ func (r *userSync) revokeTokens(ctx context.Context, user *hyperv1.User) error {
 	if len(user.Status.Tokens) == 0 {
 		return nil
 	}
-	h, err := r.asUser(ctx, user)
+	h, err := r.tokensFor(ctx, user)
 	if err != nil {
 		return err
 	}
-	existing, err := listTokens(h)
+	existing, err := h.list(ctx)
 	if err != nil {
 		return err
 	}

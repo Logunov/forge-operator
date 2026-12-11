@@ -1,0 +1,289 @@
+/*
+Copyright 2026 Dan Molik.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"net/http"
+
+	g "code.gitea.io/sdk/gitea"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	hyperspikeiov1 "hyperspike.io/forge-operator/api/v1"
+	hclient "hyperspike.io/forge-operator/internal/client"
+)
+
+var _ = Describe("User bots", func() {
+	ctx := context.Background()
+	const (
+		name       = "agent-bot"
+		getUser    = "GET /api/v1/users/" + name
+		listKeys   = "GET /api/v1/users/" + name + "/keys"
+		editUser   = "PATCH /api/v1/admin/users/" + name
+		createUsr  = "POST /api/v1/admin/users"
+		userTokens = "/api/v1/users/" + name + "/tokens"
+		adminToks  = "/api/v1/admin/users/" + name + "/tokens"
+	)
+	const botToken = "agent"
+	email := name + "@noreply.example.com"
+	// account is the bot's account as the forge reports it, with fields.
+	account := func(fields map[string]any) map[string]any {
+		acct := map[string]any{"login": name, "email": email, "active": true, "restricted": true}
+		maps.Copy(acct, fields)
+		return acct
+	}
+
+	bot := func() *hyperspikeiov1.User {
+		return &hyperspikeiov1.User{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: DEFAULT},
+			Spec: hyperspikeiov1.UserSpec{
+				Bot:      true,
+				Email:    email,
+				Instance: hyperspikeiov1.InstanceType{Name: "bot-forge"},
+			},
+		}
+	}
+	gitea127 := newForgeInfo("1.27.3")
+	gitea28 := newForgeInfo("28.4.0")
+	forgejo17 := newForgeInfo("17.0.2+gitea-1.22.0")
+	forgejo18 := newForgeInfo("18.0.0+gitea-1.22.0")
+
+	// syncFor returns a userSync against f, as if the forge were f. instance
+	// is the Forge the client was built from, nil for a connection.
+	syncFor := func(f *fakeGitea, info forgeInfo, instance *hyperspikeiov1.Forge) *userSync {
+		return &userSync{
+			UserReconciler: &UserReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()},
+			h:              &hclient.Client{Client: f.client(), Instance: instance},
+			api:            f.caller(),
+			basic:          func(string, string) forgeCaller { return f.caller() },
+			forge:          &info,
+		}
+	}
+
+	Describe("validation", func() {
+		AfterEach(func() { cleanup(ctx, bot()) })
+
+		It("accepts a bot, including the empty password a Go client sends", func() {
+			Expect(k8sClient.Create(ctx, bot())).To(Succeed())
+		})
+
+		DescribeTable("refuses a bot that someone could sign in to or that is an admin",
+			func(change func(*hyperspikeiov1.UserSpec)) {
+				u := bot()
+				change(&u.Spec)
+				err := k8sClient.Create(ctx, u)
+				Expect(apierrors.IsInvalid(err)).To(BeTrue(), "want Invalid, got %v", err)
+				Expect(err).To(MatchError(ContainSubstring("a bot has no password, login source or admin rights")))
+			},
+			Entry("password", func(s *hyperspikeiov1.UserSpec) {
+				s.Password = corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "pw"}, Key: PASSWORD}
+			}),
+			Entry("sourceId", func(s *hyperspikeiov1.UserSpec) { s.SourceId = 2 }),
+			Entry("loginName", func(s *hyperspikeiov1.UserSpec) { s.LoginName = "someone" }),
+			Entry("admin", func(s *hyperspikeiov1.UserSpec) { s.Admin = true }),
+		)
+
+		It("refuses turning an account into a bot, or a bot into an account", func() {
+			u := bot()
+			Expect(k8sClient.Create(ctx, u)).To(Succeed())
+			u.Spec.Bot = false
+			Expect(k8sClient.Update(ctx, u)).To(MatchError(ContainSubstring("bot can't be changed on an existing User")))
+
+			person := &hyperspikeiov1.User{
+				ObjectMeta: metav1.ObjectMeta{Name: "not-a-bot", Namespace: DEFAULT},
+				Spec:       hyperspikeiov1.UserSpec{Email: "p@example.com", Instance: hyperspikeiov1.InstanceType{Name: "x"}},
+			}
+			Expect(k8sClient.Create(ctx, person)).To(Succeed())
+			DeferCleanup(cleanup, ctx, person)
+			person.Spec.Bot = true
+			Expect(k8sClient.Update(ctx, person)).To(MatchError(ContainSubstring("bot can't be changed on an existing User")))
+		})
+	})
+
+	Describe("the account", func() {
+		It("creates a restricted account with a password nobody keeps", func() {
+			f := newFakeGitea(map[string]fakeResponse{
+				getUser:   {http.StatusNotFound, nil},
+				createUsr: {http.StatusCreated, g.User{UserName: name, Email: email, IsActive: true}},
+				editUser:  {http.StatusOK, g.User{UserName: name, Email: email, IsActive: true, Restricted: true}},
+				listKeys:  {http.StatusOK, []*g.PublicKey{}},
+			})
+			defer f.Close()
+
+			Expect(syncFor(f, gitea127, nil).upsertUser(ctx, bot())).To(Succeed())
+			w := f.writes()
+			Expect(w).To(HaveLen(2))
+			Expect(w[0].route).To(Equal(createUsr))
+			Expect(w[0].body).To(HaveKeyWithValue("password", HaveLen(botPasswordLength)))
+			Expect(w[1].route).To(Equal(editUser))
+			Expect(w[1].body).To(HaveKeyWithValue("restricted", true))
+			// Gitea 1.27 has no bot type to set.
+			Expect(w[1].body).NotTo(HaveKey("type"))
+
+			// No password Secret is written.
+			err := k8sClient.Get(ctx, types.NamespacedName{Name: name + "-password", Namespace: DEFAULT}, &corev1.Secret{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "want NotFound, got %v", err)
+		})
+
+		It("makes an existing bot restricted again", func() {
+			f := newFakeGitea(map[string]fakeResponse{
+				getUser:  {http.StatusOK, g.User{UserName: name, Email: email, IsActive: true}},
+				listKeys: {http.StatusOK, []*g.PublicKey{}},
+				editUser: {http.StatusOK, g.User{UserName: name, Email: email, IsActive: true, Restricted: true}},
+			})
+			defer f.Close()
+
+			Expect(syncFor(f, gitea127, nil).upsertUser(ctx, bot())).To(Succeed())
+			w := f.writes()
+			Expect(w).To(HaveLen(1))
+			Expect(w[0].body).To(HaveKeyWithValue("restricted", true))
+		})
+
+		It("leaves whether a person is restricted to the forge", func() {
+			f := newFakeGitea(map[string]fakeResponse{
+				getUser:  {http.StatusOK, g.User{UserName: name, Email: email, IsActive: true, Restricted: true}},
+				listKeys: {http.StatusOK, []*g.PublicKey{}},
+			})
+			defer f.Close()
+
+			person := bot()
+			person.Spec.Bot = false
+			Expect(syncFor(f, gitea127, nil).upsertUser(ctx, person)).To(Succeed())
+			Expect(f.writes()).To(BeEmpty())
+		})
+
+		DescribeTable("gives the account the forge's bot type, on its own in the request",
+			func(info forgeInfo, acct map[string]any, want map[string]any) {
+				f := newFakeGitea(map[string]fakeResponse{
+					getUser:  {http.StatusOK, acct},
+					listKeys: {http.StatusOK, []*g.PublicKey{}},
+					editUser: {http.StatusOK, echoRequest{}},
+				})
+				defer f.Close()
+
+				Expect(syncFor(f, info, nil).upsertUser(ctx, bot())).To(Succeed())
+				writes := f.writes()
+				patches := make([]map[string]any, 0, len(writes))
+				for _, w := range writes {
+					patches = append(patches, w.body)
+				}
+				if want == nil {
+					Expect(patches).To(BeEmpty())
+					return
+				}
+				Expect(patches).To(ConsistOf(Equal(want)))
+			},
+			Entry("Gitea 28", gitea28,
+				account(map[string]any{"type": "User"}), map[string]any{"type": "Bot"}),
+			Entry("Gitea 28, already a bot", gitea28,
+				account(map[string]any{"type": "Bot"}), nil),
+			Entry("Forgejo 18", forgejo18,
+				account(map[string]any{"is_bot": false}), map[string]any{"is_bot": true}),
+			Entry("Forgejo 17, which can't set it", forgejo17,
+				account(nil), nil),
+		)
+	})
+
+	Describe("tokens", func() {
+		var instance *hyperspikeiov1.Forge
+		BeforeEach(func() {
+			instance = &hyperspikeiov1.Forge{ObjectMeta: metav1.ObjectMeta{Name: "bot-forge", Namespace: DEFAULT}}
+			admin := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "bot-forge-admin", Namespace: DEFAULT},
+				Data:       map[string][]byte{USERNAME: []byte("gitea"), PASSWORD: []byte("admin-pw")},
+			}
+			Expect(k8sClient.Create(ctx, admin)).To(Succeed())
+			DeferCleanup(cleanup, ctx, admin)
+		})
+
+		It("mints them signed in as the admin on a forge the operator deploys", func() {
+			f := newFakeGitea(nil)
+			defer f.Close()
+			var gotUser, gotPW string
+			s := syncFor(f, gitea127, instance)
+			s.basic = func(user, pw string) forgeCaller {
+				gotUser, gotPW = user, pw
+				return f.caller()
+			}
+			api, err := s.tokensFor(ctx, bot())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(api).To(BeAssignableToTypeOf(adminTokens{}))
+			Expect(api.(adminTokens).path).To(Equal(userTokens))
+			Expect(gotUser).To(Equal("gitea"))
+			Expect(gotPW).To(Equal("admin-pw"))
+		})
+
+		It("mints them with the admin token on Forgejo 16 and later, through a connection too", func() {
+			f := newFakeGitea(nil)
+			defer f.Close()
+			api, err := syncFor(f, forgejo17, nil).tokensFor(ctx, bot())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(api.(adminTokens).path).To(Equal(adminToks))
+		})
+
+		It("reports AdminPasswordRequired for a Gitea reached through a connection", func() {
+			f := newFakeGitea(nil)
+			defer f.Close()
+			_, err := syncFor(f, gitea127, nil).tokensFor(ctx, bot())
+			var missing *missingCapability
+			Expect(errors.As(err, &missing)).To(BeTrue(), "got %v", err)
+			Expect(missing.reason).To(Equal(reasonAdminPasswordRequired))
+
+			// syncTokens records it without an error, so the User isn't
+			// retried on a backoff.
+			u := bot()
+			u.Spec.Tokens = []hyperspikeiov1.AccessToken{{Name: botToken, Scopes: []string{"write:repository"}}}
+			s := syncFor(f, gitea127, nil)
+			Expect(s.syncTokens(ctx, u)).To(Succeed())
+			Expect(s.missing).To(MatchError(ContainSubstring("through a connection")))
+			Expect(s.missing.reason).To(Equal(reasonAdminPasswordRequired))
+			Expect(f.writes()).To(BeEmpty())
+		})
+
+		It("creates a bot's token and writes it to the token Secret", func() {
+			u := bot()
+			u.Spec.Tokens = []hyperspikeiov1.AccessToken{{Name: botToken, Scopes: []string{"write:repository", "write:issue"}}}
+			Expect(k8sClient.Create(ctx, u)).To(Succeed())
+			DeferCleanup(cleanup, ctx, u)
+
+			f := newFakeGitea(map[string]fakeResponse{
+				"GET " + adminToks:  {http.StatusOK, []*g.AccessToken{}},
+				"POST " + adminToks: {http.StatusCreated, g.AccessToken{ID: 7, Name: botToken, Token: "minted"}},
+			})
+			defer f.Close()
+
+			Expect(syncFor(f, forgejo17, nil).syncTokens(ctx, u)).To(Succeed())
+			w := f.writes()
+			Expect(w).To(HaveLen(1))
+			Expect(w[0].body).To(SatisfyAll(HaveLen(2), ContainElement(botToken),
+				HaveKeyWithValue("scopes", []any{"write:repository", "write:issue"})))
+
+			secret := &corev1.Secret{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-agent-token", Namespace: DEFAULT}, secret)).To(Succeed())
+			Expect(secret.Data).To(HaveKeyWithValue("token", []byte("minted")))
+			Expect(secret.Annotations).To(HaveKeyWithValue(tokenIDAnnotation, "7"))
+			Expect(u.Status.Tokens).To(ConsistOf(HaveField("ID", int64(7))))
+		})
+	})
+})
