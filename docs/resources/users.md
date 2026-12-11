@@ -116,8 +116,9 @@ spec:
   as the admin with the password in the `<forge>-admin` Secret. A Gitea
   reached through [`instance.connection`](external.md) has no such
   Secret, so a bot's tokens aren't created there, and `Ready` is False
-  with `AdminPasswordRequired`. The User checks again every hour, so the
-  tokens appear once the forge is upgraded to one that can mint them.
+  with `AdminPasswordRequired`. The User asks the forge again every
+  hour, so its tokens are created without an edit if the forge is later
+  upgraded to a release that can mint them.
 - **It's a restricted user.** It sees only the orgs, teams and
   repositories it is given, even public ones. Give it access to each
   repository it needs, as a collaborator or through a team. Both forges
