@@ -31,8 +31,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
@@ -132,6 +134,12 @@ func (r *UserReconciler) reconcileUser(ctx context.Context, user *hyperv1.User) 
 	}
 
 	err = s.upsertUser(ctx, user)
+	if refused, ok := errors.AsType[*missingCapability](err); ok {
+		// Nothing more is done with an account the User may not manage;
+		// the account's deletion in the forge changes nothing watched.
+		markCondition(user, &user.Status.Conditions, conditionReady, metav1.ConditionFalse, refused.reason, refused.message)
+		return ctrl.Result{RequeueAfter: missingCapabilityRecheck}, nil
+	}
 	if err != nil {
 		markReadyCondition(user, &user.Status.Conditions, err, "", "", "")
 		return ctrl.Result{}, err
@@ -155,9 +163,10 @@ func (s *userSync) markSynced(user *hyperv1.User, err error) ctrl.Result {
 	case err == nil:
 		markCondition(user, &user.Status.Conditions, conditionReady, metav1.ConditionFalse, s.missing.reason, s.missing.message)
 	default:
-		// Report both, so the missing capability isn't hidden until the
-		// other error is fixed.
-		markReadyCondition(user, &user.Status.Conditions, errors.Join(err, s.missing), "", "", "")
+		// Report both, keeping the missing capability's reason, so it isn't
+		// hidden until the other error is fixed.
+		markCondition(user, &user.Status.Conditions, conditionReady, metav1.ConditionFalse, s.missing.reason,
+			s.missing.message+"; "+err.Error())
 	}
 	// Nothing the operator watches changes when a forge behind a
 	// connection is upgraded, so check again now and then.
@@ -283,6 +292,12 @@ func (r *userSync) upsertUser(ctx context.Context, user *hyperv1.User) error {
 		restricted = new(true)
 	}
 	if fetched != nil && res.StatusCode == 200 {
+		if user.Spec.Bot && !ownsBotAccount(user, fetched) {
+			return &missingCapability{reason: reasonAccountExists, message: fmt.Sprintf(
+				"the forge already has an account named %s that this bot didn't create; a bot doesn't take over "+
+					"an account, since whoever could sign in to it still could. Delete the account in the forge, "+
+					"or give the bot another name", user.Name)}
+		}
 		if err := r.reconcileSSHKeys(user); err != nil {
 			return err
 		}
@@ -328,6 +343,11 @@ func (r *userSync) upsertUser(ctx context.Context, user *hyperv1.User) error {
 	if err != nil {
 		logger.Error(err, "failed to create user", "user", user.Name)
 		return err
+	}
+	if user.Spec.Bot && created != nil {
+		if err := r.recordBotAccount(ctx, user, created.ID); err != nil {
+			return err
+		}
 	}
 	if created != nil && (!created.IsActive || user.Spec.Bot) {
 		if err := r.editUser(ctx, user, g.EditUserOption{
@@ -446,8 +466,23 @@ func (r *userSync) reconcileSSHKeys(user *hyperv1.User) error {
 // team still lists the user reports it as missing. The forge also refuses
 // while the user owns repositories, and won't remove an org's last owner;
 // those are left for a person to resolve. Each refusal is a Warning event on
-// the User and an error, so the finalizer is kept and the delete retried.
+// the User and an error, so the finalizer is kept and the delete retried. A
+// bot deletes only the account it created.
 func (r *userSync) deleteUser(ctx context.Context, user *hyperv1.User) error {
+	if user.Spec.Bot {
+		// A bot refused an account it didn't create; deleting the bot
+		// leaves that account alone.
+		acct, resp, err := r.h.GetUserInfo(user.Name)
+		if err != nil && isNotFound(resp) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !ownsBotAccount(user, acct) {
+			return nil
+		}
+	}
 	// Deleting the account deletes its tokens too; revoking them first
 	// covers the forge refusing the account's deletion.
 	revokeErr := r.revokeTokens(ctx, user)
@@ -525,8 +560,16 @@ func (r *UserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &hyperv1.User{}, botAdminSecretField,
+		botAdminSecretRefs); err != nil {
+		return err
+	}
 	return b.
 		For(&hyperv1.User{}).
+		// The <forge>-admin Secret a bot's tokens are minted with, which may
+		// be in another namespace than the User.
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(botAdminSecretReferrers(mgr.GetClient())),
+			builder.WithPredicates(secretDataChanged)).
 		// Token Secrets: deleting one replaces its token.
 		Owns(&corev1.Secret{}).
 		Watches(&hyperv1.Forge{}, usersOnGitea(mgr.GetClient()), readinessChanged).

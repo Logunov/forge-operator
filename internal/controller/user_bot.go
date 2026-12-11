@@ -22,11 +22,16 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	g "code.gitea.io/sdk/gitea"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 )
@@ -36,7 +41,39 @@ import (
 // password, and the operator reaches it through a connection with a token.
 const reasonAdminPasswordRequired = "AdminPasswordRequired"
 
-// missingCapability is a forge or connection lacking what the spec needs.
+// reasonAccountExists: a bot's name is taken by an account the bot didn't
+// create.
+const reasonAccountExists = "AccountExists"
+
+// botAccountAnnotation records the forge ID of the account a bot User
+// created. A bot manages only that account: one that already existed may
+// have a password, sessions, tokens or a login source someone else holds.
+const botAccountAnnotation = "hyperspike.io/bot-account-id"
+
+// ownsBotAccount reports whether the forge's account is the one the bot
+// created.
+func ownsBotAccount(user *hyperv1.User, acct *g.User) bool {
+	return acct != nil && user.Annotations[botAccountAnnotation] == strconv.FormatInt(acct.ID, 10)
+}
+
+// recordBotAccount writes the ID of the account the bot just created onto
+// the User. It is a patch without a resourceVersion, so a concurrent edit
+// of the User can't make it fail and leave the bot locked out of its own
+// account.
+func (r *userSync) recordBotAccount(ctx context.Context, user *hyperv1.User, id int64) error {
+	before := user.DeepCopy()
+	if user.Annotations == nil {
+		user.Annotations = map[string]string{}
+	}
+	user.Annotations[botAccountAnnotation] = strconv.FormatInt(id, 10)
+	if err := r.Patch(ctx, user, client.MergeFrom(before)); err != nil {
+		return fmt.Errorf("recording the bot's account: %w", err)
+	}
+	return nil
+}
+
+// missingCapability is a forge or connection lacking what the spec needs,
+// or a forge account the User may not manage.
 // It isn't retried on a backoff: the User reports it and waits for its spec,
 // the Forge or the connection to change, and checks again every
 // missingCapabilityRecheck for a forge behind a connection being upgraded.
@@ -293,4 +330,41 @@ func (r *userSync) editUser(ctx context.Context, user *hyperv1.User, opt g.EditU
 	}
 	_, err := r.h.AdminEditUser(user.Name, opt)
 	return err
+}
+
+// botAdminSecretField indexes Users by the <forge>-admin Secret their bot
+// tokens are minted with, as namespace/name.
+const botAdminSecretField = ".spec.botAdminSecret"
+
+// botAdminSecretRefs lists the <forge>-admin Secret a bot User with tokens
+// on a Forge the operator deploys reads, so an admin password set or changed
+// after the User mints its tokens straight away. Forgejo with the admin
+// token API doesn't read it, but which forge it is isn't known here.
+func botAdminSecretRefs(obj client.Object) []string {
+	user, ok := obj.(*hyperv1.User)
+	if !ok || !user.Spec.Bot || len(user.Spec.Tokens) == 0 ||
+		user.Spec.Instance.Connection != nil || user.Spec.Instance.Name == "" {
+		return nil
+	}
+	key := instanceKey(user.Spec.Instance, user.Namespace)
+	return []string{key.Namespace + "/" + key.Name + "-admin"}
+}
+
+// botAdminSecretReferrers maps a Secret to the bot Users that mint their
+// tokens with it.
+func botAdminSecretReferrers(c client.Reader) handler.MapFunc {
+	return func(ctx context.Context, secret client.Object) []reconcile.Request {
+		users := &hyperv1.UserList{}
+		if err := c.List(ctx, users,
+			client.MatchingFields{botAdminSecretField: secret.GetNamespace() + "/" + secret.GetName()}); err != nil {
+			log.FromContext(ctx).Error(err, "listing bots that mint tokens with a secret",
+				"secret", client.ObjectKeyFromObject(secret))
+			return nil
+		}
+		reqs := make([]reconcile.Request, 0, len(users.Items))
+		for i := range users.Items {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&users.Items[i])})
+		}
+		return reqs
+	}
 }

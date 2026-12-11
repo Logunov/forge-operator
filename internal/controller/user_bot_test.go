@@ -21,6 +21,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"strconv"
 
 	g "code.gitea.io/sdk/gitea"
 	. "github.com/onsi/ginkgo/v2"
@@ -30,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	hyperspikeiov1 "hyperspike.io/forge-operator/api/v1"
 	hclient "hyperspike.io/forge-operator/internal/client"
@@ -51,8 +53,10 @@ var _ = Describe("User bots", func() {
 	const emailField = "email"
 	email := name + "@noreply.example.com"
 	// account is the bot's account as the forge reports it, with fields.
+	// accountID is the forge's ID for the bot's account.
+	const accountID = 42
 	account := func(fields map[string]any) map[string]any {
-		acct := map[string]any{"login": name, emailField: email, "active": true, "restricted": true}
+		acct := map[string]any{"id": accountID, "login": name, emailField: email, "active": true, "restricted": true}
 		maps.Copy(acct, fields)
 		return acct
 	}
@@ -66,6 +70,12 @@ var _ = Describe("User bots", func() {
 				Instance: hyperspikeiov1.InstanceType{Name: "bot-forge"},
 			},
 		}
+	}
+	// owned is a bot that created its account, accountID.
+	owned := func() *hyperspikeiov1.User {
+		u := bot()
+		u.Annotations = map[string]string{botAccountAnnotation: strconv.Itoa(accountID)}
+		return u
 	}
 	gitea127 := newForgeInfo("1.27.3")
 	gitea28 := newForgeInfo("28.4.0")
@@ -128,13 +138,19 @@ var _ = Describe("User bots", func() {
 		It("creates a restricted account with a password nobody keeps", func() {
 			f := newFakeGitea(map[string]fakeResponse{
 				getUser:   {http.StatusNotFound, nil},
-				createUsr: {http.StatusCreated, g.User{UserName: name, Email: email, IsActive: true}},
+				createUsr: {http.StatusCreated, g.User{ID: accountID, UserName: name, Email: email, IsActive: true}},
 				editUser:  {http.StatusOK, g.User{UserName: name, Email: email, IsActive: true, Restricted: true}},
 				listKeys:  {http.StatusOK, []*g.PublicKey{}},
 			})
 			defer f.Close()
 
-			Expect(syncFor(f, gitea127, nil).upsertUser(ctx, bot())).To(Succeed())
+			u := bot()
+			Expect(k8sClient.Create(ctx, u)).To(Succeed())
+			DeferCleanup(cleanup, ctx, u)
+			Expect(syncFor(f, gitea127, nil).upsertUser(ctx, u)).To(Succeed())
+			// The account is recorded as the bot's own.
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(u), u)).To(Succeed())
+			Expect(u.Annotations).To(HaveKeyWithValue(botAccountAnnotation, strconv.Itoa(accountID)))
 			w := f.writes()
 			Expect(w).To(HaveLen(2))
 			Expect(w[0].route).To(Equal(createUsr))
@@ -151,16 +167,39 @@ var _ = Describe("User bots", func() {
 
 		It("makes an existing bot restricted again", func() {
 			f := newFakeGitea(map[string]fakeResponse{
-				getUser:  {http.StatusOK, g.User{UserName: name, Email: email, IsActive: true}},
+				getUser:  {http.StatusOK, g.User{ID: accountID, UserName: name, Email: email, IsActive: true}},
 				listKeys: {http.StatusOK, []*g.PublicKey{}},
 				editUser: {http.StatusOK, g.User{UserName: name, Email: email, IsActive: true, Restricted: true}},
 			})
 			defer f.Close()
 
-			Expect(syncFor(f, gitea127, nil).upsertUser(ctx, bot())).To(Succeed())
+			Expect(syncFor(f, gitea127, nil).upsertUser(ctx, owned())).To(Succeed())
 			w := f.writes()
 			Expect(w).To(HaveLen(1))
 			Expect(w[0].body).To(HaveKeyWithValue("restricted", true))
+		})
+
+		It("refuses an account it didn't create, and leaves it on deletion", func() {
+			f := newFakeGitea(map[string]fakeResponse{
+				getUser:  {http.StatusOK, account(map[string]any{"restricted": false})},
+				listKeys: {http.StatusOK, []*g.PublicKey{}},
+			})
+			defer f.Close()
+
+			for _, u := range []*hyperspikeiov1.User{bot(), func() *hyperspikeiov1.User {
+				// One that created an account since deleted and replaced.
+				u := owned()
+				u.Annotations[botAccountAnnotation] = "7"
+				return u
+			}()} {
+				s := syncFor(f, gitea127, nil)
+				err := s.upsertUser(ctx, u)
+				var refused *missingCapability
+				Expect(errors.As(err, &refused)).To(BeTrue(), "got %v", err)
+				Expect(refused.reason).To(Equal(reasonAccountExists))
+				Expect(s.deleteUser(ctx, u)).To(Succeed())
+			}
+			Expect(f.writes()).To(BeEmpty())
 		})
 
 		It("leaves whether a person is restricted to the forge", func() {
@@ -185,7 +224,7 @@ var _ = Describe("User bots", func() {
 				})
 				defer f.Close()
 
-				Expect(syncFor(f, info, nil).upsertUser(ctx, bot())).To(Succeed())
+				Expect(syncFor(f, info, nil).upsertUser(ctx, owned())).To(Succeed())
 				writes := f.writes()
 				patches := make([]map[string]any, 0, len(writes))
 				for _, w := range writes {
@@ -216,7 +255,7 @@ var _ = Describe("User bots", func() {
 				})
 				defer f.Close()
 
-				Expect(syncFor(f, info, nil).upsertUser(ctx, bot())).To(Succeed())
+				Expect(syncFor(f, info, nil).upsertUser(ctx, owned())).To(Succeed())
 				w := f.writes()
 				Expect(w).To(HaveLen(1))
 				Expect(w[0].body).To(HaveKeyWithValue(emailField, email))
@@ -305,8 +344,19 @@ var _ = Describe("User bots", func() {
 			res = s.markSynced(u, errors.New("actions variables: boom"))
 			Expect(res.RequeueAfter).To(Equal(missingCapabilityRecheck))
 			ready = meta.FindStatusCondition(u.Status.Conditions, conditionReady)
-			Expect(ready.Reason).To(Equal(reasonSyncFailed))
+			Expect(ready.Reason).To(Equal(reasonAdminPasswordRequired))
 			Expect(ready.Message).To(SatisfyAll(ContainSubstring("boom"), ContainSubstring("through a connection")))
+		})
+
+		It("watches the admin Secret of a Forge the operator deploys only for a bot with tokens", func() {
+			u := bot()
+			Expect(botAdminSecretRefs(u)).To(BeEmpty())
+			u.Spec.Tokens = []hyperspikeiov1.AccessToken{{Name: botToken, Scopes: []string{"write:repository"}}}
+			Expect(botAdminSecretRefs(u)).To(ConsistOf(DEFAULT + "/bot-forge-admin"))
+			u.Spec.Instance.Namespace = "forges"
+			Expect(botAdminSecretRefs(u)).To(ConsistOf("forges/bot-forge-admin"))
+			u.Spec.Bot = false
+			Expect(botAdminSecretRefs(u)).To(BeEmpty())
 		})
 
 		It("creates a bot's token and writes it to the token Secret", func() {

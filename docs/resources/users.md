@@ -113,10 +113,11 @@ spec:
   `admin`.
 - **Its tokens are minted by the admin.** On Forgejo 16 and later the
   operator uses the admin token. On Gitea, and older Forgejo, it signs in
-  as the admin with the password in the `<forge>-admin` Secret. A Gitea
-  reached through [`instance.connection`](external.md) has no such
-  Secret, so a bot's tokens aren't created there, and `Ready` is False
-  with `AdminPasswordRequired`. The User asks the forge again every
+  as the admin with the password in the `<forge>-admin` Secret, and
+  creates the tokens as soon as that Secret has one. A Gitea, or a
+  Forgejo before 16, reached through [`instance.connection`](external.md)
+  has no such Secret, so a bot's tokens aren't created there, and `Ready`
+  is False with `AdminPasswordRequired`. The User asks the forge again every
   hour, so its tokens are created without an edit if the forge is later
   upgraded to a release that can mint them.
 - **It's a restricted user.** It sees only the orgs, teams and
@@ -131,6 +132,14 @@ spec:
 - **Give it an email address nobody receives mail at,** such as one under
   your forge's `NO_REPLY_ADDRESS` domain. On a forge with mail
   configured, whoever reads the account's mail can reset its password.
+- **It only manages an account it created.** If the forge already has an
+  account with the bot's name, the operator leaves it alone, since
+  whoever could sign in to it, through its password, tokens or a login
+  source, still could. `Ready` is False with `AccountExists` until you
+  delete the account in the forge or give the bot another name, and
+  deleting the `User` doesn't delete the account. The operator records
+  the account it created in the `hyperspike.io/bot-account-id`
+  annotation.
 - `bot` can't be changed on an existing `User`. Create a new one instead.
 
 A bot that runs code someone else can steer, such as an agent reading
@@ -148,7 +157,8 @@ see [Actions secrets and variables](actions.md).
 
 ## Deleting
 
-Deleting a `User` deletes the account. The forge refuses while the user
+Deleting a `User` deletes the account, except a bot's account it didn't
+create. The forge refuses while the user
 owns repositories, or is the last owner of an org; the operator first
 removes the user from its orgs, and on a refusal keeps the `User` with a
 `DeleteRefused` Warning event until you resolve it (transfer or delete the
@@ -159,6 +169,8 @@ without calling it.
 
 `Ready` is True once the account exists and matches the spec. While it's
 False the reason says why: `GiteaNotFound`, `GiteaNotReady` (the instance
-is starting), `AdminPasswordRequired` (a bot's tokens on a Gitea reached
-through a connection), or `SyncFailed` with the forge's error. `status.tokens` lists
+is starting), `AdminPasswordRequired` (a bot's tokens on a Gitea, or a
+Forgejo before 16, reached through a connection; if another error happens
+too, its message is added), `AccountExists` (a bot's name is taken by an
+account it didn't create), or `SyncFailed` with the forge's error. `status.tokens` lists
 the tokens the operator created and where they were written.
