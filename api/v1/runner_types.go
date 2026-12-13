@@ -30,6 +30,8 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.autoscaling) || (has(self.mode) && self.mode == 'Ephemeral')",message="autoscaling needs mode Ephemeral"
 // +kubebuilder:validation:XValidation:rule="!has(self.backend) || self.backend != 'Kubernetes' || !self.rootless",message="the Kubernetes backend runs no Docker daemon, rootless or not"
 // +kubebuilder:validation:XValidation:rule="!has(self.backend) || self.backend != 'Kubernetes' || (has(self.labels) && size(self.labels) > 0 && self.labels.all(l, l.contains(':kubernetes://') || l.endsWith(':host')))",message="the Kubernetes backend needs labels of the form name:kubernetes://image (or name:host)"
+// +kubebuilder:validation:XValidation:rule="!has(self.agent) || (has(self.backend) && self.backend == 'Kubernetes')",message="agent needs backend Kubernetes"
+// +kubebuilder:validation:XValidation:rule="!has(self.agent) || !has(self.config) || !has(self.config.timeoutMinutes) || self.config.timeoutMinutes <= (has(self.agent.maxDurationMinutes) ? self.agent.maxDurationMinutes : 60)",message="config.timeoutMinutes can't exceed agent.maxDurationMinutes"
 type RunnerSpec struct {
 	// mode is how runners are run. Persistent, the default, keeps replicas
 	// long-lived runners in a StatefulSet, each with its own volume.
@@ -135,6 +137,123 @@ type RunnerSpec struct {
 	// or the Runner is deleted.
 	// +optional
 	Remote *RunnerRemote `json:"remote,omitempty"`
+
+	// agent runs each job in a sandbox for AI agents: a RuntimeClass, a
+	// deadline, and egress limited to the forge, a model gateway, cluster
+	// DNS and the destinations listed, through a NetworkPolicy written
+	// before any runner pod starts. It needs backend Kubernetes, which on
+	// Forgejo needs mode Persistent. While the cluster can't enforce it,
+	// the Runner runs no runner pods and Ready says why. Changing it rolls
+	// the runner pods; jobs already running keep running under the new
+	// policy.
+	// +optional
+	Agent *RunnerAgent `json:"agent,omitempty"`
+}
+
+// RunnerAgent is the sandbox a Runner's jobs run in when they run AI
+// agents.
+type RunnerAgent struct {
+	// runtimeClassName is the RuntimeClass job pods run with, such as
+	// gvisor or kata, so a job that escapes its container lands in a
+	// sandboxed kernel rather than on the node. Unset uses the cluster's
+	// default runtime. A RuntimeClass that doesn't exist stops the Runner
+	// with RuntimeClassNotFound.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +optional
+	RuntimeClassName string `json:"runtimeClassName,omitempty"`
+
+	// maxDurationMinutes is the longest a job pod may run before the
+	// kubelet stops it (activeDeadlineSeconds). gitea-runner's job timeout
+	// is set a minute shorter, unless config.timeoutMinutes is shorter
+	// still, so the job is reported as failed rather than lost. Defaults
+	// to 60.
+	// +kubebuilder:default:=60
+	// +kubebuilder:validation:Minimum=2
+	// +kubebuilder:validation:Maximum=1440
+	// +optional
+	MaxDurationMinutes int32 `json:"maxDurationMinutes,omitempty"`
+
+	// egress is where job pods may connect besides the forge and cluster
+	// DNS, which are always allowed. Everything else, the Kubernetes API
+	// included, is denied.
+	// +optional
+	Egress RunnerAgentEgress `json:"egress,omitempty"`
+}
+
+// RunnerAgentEgress lists the destinations an agent Runner's job pods may
+// connect to.
+type RunnerAgentEgress struct {
+	// modelGateway is the Service that proxies model requests and holds
+	// the model provider's keys, such as agentgateway or LiteLLM. Job pods
+	// may connect to it, and get its URL as MODEL_GATEWAY_URL; they never
+	// see a key. It must be in another namespace than the Runner's, whose
+	// pods the runner can exec into.
+	// +optional
+	ModelGateway *ServicePortRef `json:"modelGateway,omitempty"`
+
+	// fqdns are hosts outside the cluster that job pods may connect to,
+	// such as package mirrors. They need Cilium: without it, the Runner
+	// stops with CiliumRequired rather than allow more or less than listed.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	// +optional
+	FQDNs []EgressFQDN `json:"fqdns,omitempty"`
+
+	// cidrs are address ranges job pods may connect to, on any port, for
+	// hosts with fixed addresses.
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=43
+	// +kubebuilder:validation:items:XValidation:rule="isCIDR(self)",message="must be a CIDR"
+	// +optional
+	CIDRs []string `json:"cidrs,omitempty"`
+}
+
+// EgressFQDN is a host, or a pattern of hosts, and the ports allowed to it.
+type EgressFQDN struct {
+	// host is a host name, such as proxy.golang.org, or a pattern with "*"
+	// wildcards, such as "*.npmjs.org". "*" matches any characters valid
+	// in a DNS name, dots included.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[-A-Za-z0-9.*]+$`
+	// +required
+	Host string `json:"host"`
+
+	// ports allowed to the host. Defaults to 443.
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:Minimum=1
+	// +kubebuilder:validation:items:Maximum=65535
+	// +optional
+	Ports []int32 `json:"ports,omitempty"`
+}
+
+// ServicePortRef is a port of a Service, in any namespace.
+type ServicePortRef struct {
+	// name of the Service.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +required
+	Name string `json:"name"`
+
+	// namespace of the Service. Defaults to the Runner's, which a model
+	// gateway may not be in.
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+
+	// port is the Service's port number.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	// +required
+	Port int32 `json:"port"`
+
+	// scheme of the URL job pods get. Defaults to http.
+	// +kubebuilder:validation:Enum=http;https
+	// +optional
+	Scheme string `json:"scheme,omitempty"`
 }
 
 // RunnerBackend is where a Runner's jobs run.

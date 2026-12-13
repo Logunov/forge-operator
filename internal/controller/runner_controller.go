@@ -34,13 +34,18 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	netv1 "k8s.io/api/networking/v1"
+	nodev1 "k8s.io/api/node/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -103,6 +108,15 @@ func (r *RunnerReconciler) reconcileRunner(ctx context.Context, runner *hyperv1.
 	t := managedTarget(runner, m)
 	runner.Status.TLS = strings.HasPrefix(t.url, "https://")
 	runner.Status.URL = t.url
+	// An agent Runner's job egress policy is in place before its config or
+	// any of its pods.
+	if blocked, err := r.syncAgentPolicy(ctx, runner, m.h.Instance); err != nil || blocked != nil {
+		if err != nil {
+			markReadyCondition(runner, &runner.Status.Conditions, err, "", "", "")
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, r.markAgentBlocked(ctx, runner, blocked)
+	}
 	if ephemeral(runner) {
 		return r.reconcileEphemeral(ctx, runner, m, t)
 	}
@@ -136,6 +150,13 @@ func (r *RunnerReconciler) reconcileRemoteRunner(ctx context.Context, runner *hy
 	}
 	runner.Status.TLS = strings.HasPrefix(t.url, "https://")
 	runner.Status.URL = t.url
+	if blocked, err := r.syncAgentPolicy(ctx, runner, nil); err != nil || blocked != nil {
+		if err != nil {
+			markReadyCondition(runner, &runner.Status.Conditions, err, "", "", "")
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, r.markAgentBlocked(ctx, runner, blocked)
+	}
 	err = r.upsertRunner(ctx, runner, nil, t)
 	if err == nil {
 		runner.Status.Provisioned = true
@@ -750,8 +771,23 @@ func (r *RunnerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Only Ephemeral Runners' pods are cached (cache.go).
 		Owns(&corev1.Pod{}).
 		Owns(&rbacv1.RoleBinding{}).
+		Owns(&netv1.NetworkPolicy{}).
 		Watches(&hyperv1.Org{}, runnersForOrg(mgr.GetClient()), readinessChanged).
-		Watches(&hyperv1.Forge{}, runnersOnGitea(mgr.GetClient()), readinessChanged)
+		// A Forge's ingress decides an agent Runner's egress policy.
+		Watches(&hyperv1.Forge{}, runnersOnGitea(mgr.GetClient()),
+			builder.WithPredicates(predicate.Or(readinessPredicate, predicate.GenerationChangedPredicate{}))).
+		Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(runnersReferencing(mgr.GetClient(),
+			runnerGatewayField, func(o client.Object) string { return client.ObjectKeyFromObject(o).String() }))).
+		Watches(&nodev1.RuntimeClass{}, handler.EnqueueRequestsFromMapFunc(runnersReferencing(mgr.GetClient(),
+			runnerRuntimeClassField, client.Object.GetName)))
+	indexer := mgr.GetFieldIndexer()
+	if err := indexer.IndexField(context.Background(), &hyperv1.Runner{}, runnerGatewayField, runnerGatewayRefs); err != nil {
+		return err
+	}
+	if err := indexer.IndexField(context.Background(), &hyperv1.Runner{}, runnerRuntimeClassField,
+		runnerRuntimeClassRefs); err != nil {
+		return err
+	}
 	b, err := watchSecretRefs(mgr, b, &hyperv1.Runner{}, &hyperv1.RunnerList{}, runnerSecretRefs)
 	if err != nil {
 		return err

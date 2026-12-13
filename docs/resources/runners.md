@@ -380,7 +380,8 @@ the job; see gitea-runner's
 [Kubernetes backend](https://gitea.com/gitea/runner/src/branch/main/docs/kubernetes.md).
 It needs Kubernetes 1.30+, works with Persistent and, on Gitea, Ephemeral
 runners, and isn't available to Ephemeral runners on Forgejo
-(`KubernetesBackendUnsupported`), which run forgejo-runner.
+(`KubernetesBackendUnsupported`), which run forgejo-runner: use
+`mode: Persistent` there, whose runners still start a pod per job.
 
 Job pods carry these labels, through gitea-runner's `kubernetes.pod_template`:
 
@@ -412,6 +413,94 @@ aren't cut off. Set the forge's `networkPolicy.clientScope: Forge` once
 they have restarted with the new labels; a job still running in an old
 pod at that point can't reach the forge and fails.
 
+### Agent runners
+
+`agent` turns a Kubernetes-backend `Runner` into a sandbox for jobs that
+run AI agents, or any code you don't trust to reach the network:
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: Runner
+metadata:
+  name: agents
+  namespace: agents
+spec:
+  org: {name: platform}
+  backend: Kubernetes
+  mode: Ephemeral                  # Persistent on Forgejo
+  labels: ["agent:kubernetes://ghcr.io/acme/agent-tools:1.4"]
+  agent:
+    runtimeClassName: gvisor
+    maxDurationMinutes: 60
+    egress:
+      modelGateway: {name: agentgateway, namespace: ai, port: 8080}
+      cidrs: [203.0.113.0/24]
+```
+
+Each job pod then gets:
+
+- **The RuntimeClass**, such as gVisor or Kata, so a job that escapes its
+  container lands in a sandboxed kernel rather than on the node.
+- **A deadline.** The kubelet stops the pod after `maxDurationMinutes`
+  (default 60). gitea-runner's job timeout is a minute shorter, or
+  `config.timeoutMinutes` if that's shorter still, so the job is
+  reported as failed rather than lost.
+- **No Kubernetes credentials or Service links:** no ServiceAccount token,
+  and no other Services' addresses in its environment.
+- **The model gateway's URL** as `MODEL_GATEWAY_URL`, such as
+  `http://agentgateway.ai.svc:8080`. The gateway (agentgateway, LiteLLM or
+  any proxy that adds the provider's credentials) holds the model keys, so
+  job pods never see one. Map the URL to the variable your agent reads,
+  such as `ANTHROPIC_BASE_URL`, in the workflow.
+- **Default-deny egress.** The NetworkPolicy `<runner>-jobs` lets job pods
+  reach only:
+
+  | Destination | Ports |
+  |---|---|
+  | Cluster DNS (`kube-system` pods labelled `k8s-app: kube-dns`) | 53 UDP and TCP |
+  | The forge's pods | `http`, `ssh` |
+  | The ingress controller's pods, when the `Forge` has `ingress.host` | all |
+  | The model gateway's pods | the Service port's target port |
+  | The `Runner`'s own pods, for the cache server | `config.cache.port`, pinned to 8088 unless set |
+  | `egress.cidrs` | all |
+
+  Everything else, the Kubernetes API and the internet included, is
+  denied.
+
+Jobs reach the forge at its `ROOT_URL`, the `Forge`'s external host. The
+policy allows the ingress controller's pods (the `Forge`'s
+`networkPolicy.ingressFrom`, or the default for its Ingress class), which
+works when the cluster routes traffic for the load balancer's address to
+those pods, as kube-proxy does for a LoadBalancer Service's addresses.
+
+The operator writes the policy before the runner config that carries
+the agent settings, and before it starts any runner pod, so no job pod
+runs without it. A change to `agent` updates the policy first, and rolls
+the runner pods. Job pods of runner pods started before `agent` was set
+are under the policy too, since they already carry the job labels, but
+get the RuntimeClass and deadline only once their runner pod is replaced.
+
+While the cluster can't enforce the spec, the `Runner` runs no runner
+pods: a Persistent one's StatefulSet is scaled to zero and an Ephemeral
+one starts none, and `Ready` is False with one of these reasons:
+
+| Reason | When |
+|---|---|
+| `CiliumRequired` | `egress.fqdns` is set, the runners register with a forge the operator doesn't deploy (`remote` or a `connection`), or the `Forge` is behind a Gateway without `networkPolicy.ingressFrom`. A NetworkPolicy can't allow a host name. |
+| `RuntimeClassNotFound` | `runtimeClassName` names a RuntimeClass that doesn't exist. |
+| `ModelGatewayNotFound` | The gateway Service doesn't exist, has no port `port` or no selector, or is in a namespace the operator doesn't watch. |
+| `ModelGatewayInRunnerNamespace` | The gateway is in the `Runner`'s namespace, where the runners' ServiceAccount can exec into its pods and read its keys. |
+
+The operator watches the RuntimeClass and the gateway Service, so
+creating or fixing them resumes the `Runner`.
+
+An agent runner limits what a job can reach, not what the bot account
+running the agent can make other runners do: a bot that can push a
+workflow can run it on any runner serving the repository. Give agents
+read access and have them work from a fork; see
+[bots](users.md#bots) and the
+[software factory design](../design/software-factory-agent.md#security-keeping-the-agent-in-its-sandbox).
+
 ## Deleting
 
 Deleting a `Runner` removes its runners from the org or instance, then
@@ -428,6 +517,8 @@ to remove in the forge's settings, and the `Runner` is deleted anyway.
 
 `Ready` is True once the registration token, ServiceAccount and StatefulSet
 are in place, or, for an Ephemeral `Runner`, once it follows the job queue
-([Ephemeral runners](#ephemeral-runners) covers `RunnerPodsNotStarting`). `status.url` is the URL the runners connect to (the
+([Ephemeral runners](#ephemeral-runners) covers `RunnerPodsNotStarting`,
+and [agent runners](#agent-runners) the reasons an agent `Runner` is
+held). `status.url` is the URL the runners connect to (the
 instance's in-cluster Service for `org` and `instance`), and `status.tls`
 says whether that is over TLS.

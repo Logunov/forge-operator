@@ -73,6 +73,131 @@ spec:
           spec:
             description: spec is the desired state of the Runner.
             properties:
+              agent:
+                description: |-
+                  agent runs each job in a sandbox for AI agents: a RuntimeClass, a
+                  deadline, and egress limited to the forge, a model gateway, cluster
+                  DNS and the destinations listed, through a NetworkPolicy written
+                  before any runner pod starts. It needs backend Kubernetes, which on
+                  Forgejo needs mode Persistent. While the cluster can't enforce it,
+                  the Runner runs no runner pods and Ready says why. Changing it rolls
+                  the runner pods; jobs already running keep running under the new
+                  policy.
+                properties:
+                  egress:
+                    description: |-
+                      egress is where job pods may connect besides the forge and cluster
+                      DNS, which are always allowed. Everything else, the Kubernetes API
+                      included, is denied.
+                    properties:
+                      cidrs:
+                        description: |-
+                          cidrs are address ranges job pods may connect to, on any port, for
+                          hosts with fixed addresses.
+                        items:
+                          maxLength: 43
+                          type: string
+                          x-kubernetes-validations:
+                          - message: must be a CIDR
+                            rule: isCIDR(self)
+                        maxItems: 64
+                        type: array
+                        x-kubernetes-list-type: set
+                      fqdns:
+                        description: |-
+                          fqdns are hosts outside the cluster that job pods may connect to,
+                          such as package mirrors. They need Cilium: without it, the Runner
+                          stops with CiliumRequired rather than allow more or less than listed.
+                        items:
+                          description: EgressFQDN is a host, or a pattern of hosts,
+                            and the ports allowed to it.
+                          properties:
+                            host:
+                              description: |-
+                                host is a host name, such as proxy.golang.org, or a pattern with "*"
+                                wildcards, such as "*.npmjs.org". "*" matches any characters valid
+                                in a DNS name, dots included.
+                              maxLength: 253
+                              minLength: 1
+                              pattern: ^[-A-Za-z0-9.*]+$
+                              type: string
+                            ports:
+                              description: ports allowed to the host. Defaults to
+                                443.
+                              items:
+                                format: int32
+                                maximum: 65535
+                                minimum: 1
+                                type: integer
+                              maxItems: 8
+                              type: array
+                              x-kubernetes-list-type: set
+                          required:
+                          - host
+                          type: object
+                        maxItems: 64
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      modelGateway:
+                        description: |-
+                          modelGateway is the Service that proxies model requests and holds
+                          the model provider's keys, such as agentgateway or LiteLLM. Job pods
+                          may connect to it, and get its URL as MODEL_GATEWAY_URL; they never
+                          see a key. It must be in another namespace than the Runner's, whose
+                          pods the runner can exec into.
+                        properties:
+                          name:
+                            description: name of the Service.
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                          namespace:
+                            description: |-
+                              namespace of the Service. Defaults to the Runner's, which a model
+                              gateway may not be in.
+                            maxLength: 63
+                            type: string
+                          port:
+                            description: port is the Service's port number.
+                            format: int32
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                          scheme:
+                            description: scheme of the URL job pods get. Defaults
+                              to http.
+                            enum:
+                            - http
+                            - https
+                            type: string
+                        required:
+                        - name
+                        - port
+                        type: object
+                    type: object
+                  maxDurationMinutes:
+                    default: 60
+                    description: |-
+                      maxDurationMinutes is the longest a job pod may run before the
+                      kubelet stops it (activeDeadlineSeconds). gitea-runner's job timeout
+                      is set a minute shorter, unless config.timeoutMinutes is shorter
+                      still, so the job is reported as failed rather than lost. Defaults
+                      to 60.
+                    format: int32
+                    maximum: 1440
+                    minimum: 2
+                    type: integer
+                  runtimeClassName:
+                    description: |-
+                      runtimeClassName is the RuntimeClass job pods run with, such as
+                      gvisor or kata, so a job that escapes its container lands in a
+                      sandboxed kernel rather than on the node. Unset uses the cluster's
+                      default runtime. A RuntimeClass that doesn't exist stops the Runner
+                      with RuntimeClassNotFound.
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                type: object
               autoscaling:
                 description: autoscaling tunes Ephemeral runners.
                 properties:
@@ -606,6 +731,12 @@ spec:
               rule: '!has(self.backend) || self.backend != ''Kubernetes'' || (has(self.labels)
                 && size(self.labels) > 0 && self.labels.all(l, l.contains('':kubernetes://'')
                 || l.endsWith('':host'')))'
+            - message: agent needs backend Kubernetes
+              rule: '!has(self.agent) || (has(self.backend) && self.backend == ''Kubernetes'')'
+            - message: config.timeoutMinutes can't exceed agent.maxDurationMinutes
+              rule: '!has(self.agent) || !has(self.config) || !has(self.config.timeoutMinutes)
+                || self.config.timeoutMinutes <= (has(self.agent.maxDurationMinutes)
+                ? self.agent.maxDurationMinutes : 60)'
           status:
             description: status is the observed state of the Runner.
             properties:
