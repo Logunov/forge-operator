@@ -32,6 +32,7 @@ Kubernetes resources.
 | [Backup and restore](gitea/backup-restore.md) | Scheduled and on-demand backups, restoring into a new instance |
 | [Monitoring](gitea/monitoring.md) | ServiceMonitors for Gitea, anvil, Postgres and Valkey, the operator's own metrics, Grafana dashboards and alerts |
 | [Forgejo](gitea/forgejo.md) | Running Forgejo, and where it differs from Gitea |
+| [AI agents](gitea/agents.md) | A bot, an agent runner and a model gateway (agentgateway or LiteLLM) that turn labelled issues into pull requests |
 | [Upgrading](gitea/upgrading.md) | Upgrading the forge and the operator, and moving from `Gitea` to `Forge` |
 
 ## Managing what's inside

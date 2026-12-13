@@ -526,6 +526,8 @@ workflow can run it on any runner serving the repository. Give agents
 read access and have them work from a fork; see
 [bots](users.md#bots) and the
 [software factory design](../design/software-factory-agent.md#security-keeping-the-agent-in-its-sandbox).
+[AI agents](../gitea/agents.md) puts an agent runner, a bot and a model
+gateway together, with recipes for agentgateway and LiteLLM.
 
 ## Deleting
 
