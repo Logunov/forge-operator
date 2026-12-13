@@ -34,7 +34,10 @@ import (
 )
 
 // writeRepository is the scope that lets a token push.
-const writeRepository = "write:repository"
+const (
+	writeRepository = "write:repository"
+	readRepository  = "read:repository"
+)
 
 // botToken is the name of a bot's token in the tests.
 const botToken = "agent"

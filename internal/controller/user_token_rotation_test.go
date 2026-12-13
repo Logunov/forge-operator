@@ -92,7 +92,7 @@ func TestPlanToken(t *testing.T) {
 			name:   "a plain token whose scopes changed is replaced at once",
 			spec:   plain,
 			family: []*g.AccessToken{tok(1, botToken)},
-			held:   heldToken{ok: true, id: 1, scopes: []string{"read:repository"}},
+			held:   heldToken{ok: true, id: 1, scopes: []string{readRepository}},
 			want:   tokenPlan{revoke: []int64{1}, create: botToken},
 		},
 		{
@@ -154,11 +154,35 @@ func TestPlanToken(t *testing.T) {
 			want:   tokenPlan{create: name(0), wake: now.Add(90 * time.Minute)},
 		},
 		{
-			name:   "a scope change mid-grace keeps both earlier tokens for the grace period",
-			spec:   rotating(24, 60),
+			name: "a scope change mid-grace keeps the earlier tokens, each for its own grace period",
+			spec: rotating(24, 60),
+			// 1 was replaced by 2 ten minutes ago, and has 50 minutes left;
+			// 2 is replaced now.
 			family: []*g.AccessToken{tok(1, name(25*time.Hour)), tok(2, name(10*time.Minute))},
-			held:   heldToken{ok: true, id: 2, scopes: []string{"read:repository"}},
-			want:   tokenPlan{create: name(0), wake: now.Add(time.Hour)},
+			held:   heldToken{ok: true, id: 2, scopes: []string{readRepository}},
+			want:   tokenPlan{create: name(0), wake: now.Add(50 * time.Minute)},
+		},
+		{
+			name:   "a scope change revokes an earlier token whose grace period is over",
+			spec:   rotating(24, 60),
+			family: []*g.AccessToken{tok(1, name(25*time.Hour)), tok(2, name(2*time.Hour))},
+			held:   heldToken{ok: true, id: 2, scopes: []string{readRepository}},
+			want:   tokenPlan{revoke: []int64{1}, create: name(0), wake: now.Add(time.Hour)},
+		},
+		{
+			name: "each replaced token's grace period runs from its own replacement",
+			spec: rotating(24, 60),
+			// 1 was replaced by 2 forty minutes ago, 2 by 3 ten minutes ago.
+			family: []*g.AccessToken{tok(1, name(25*time.Hour)), tok(2, name(40*time.Minute)), tok(3, name(10*time.Minute))},
+			held:   held(3),
+			want:   tokenPlan{keep: tok(3, name(10*time.Minute)), keepCreated: now.Add(-10 * time.Minute), wake: now.Add(20 * time.Minute)},
+		},
+		{
+			name:   "a replaced token past its own grace period goes while a later one stays",
+			spec:   rotating(24, 60),
+			family: []*g.AccessToken{tok(1, name(25*time.Hour)), tok(2, name(70*time.Minute)), tok(3, name(10*time.Minute))},
+			held:   held(3),
+			want:   tokenPlan{keep: tok(3, name(10*time.Minute)), keepCreated: now.Add(-10 * time.Minute), revoke: []int64{1}, wake: now.Add(50 * time.Minute)},
 		},
 		{
 			name:   "turning rotation on replaces the plain token, which stays for the grace period",
@@ -171,7 +195,7 @@ func TestPlanToken(t *testing.T) {
 			name:   "a new token needing the name of one made this second replaces it",
 			spec:   rotating(24, 60),
 			family: []*g.AccessToken{tok(1, name(0))},
-			held:   heldToken{ok: true, id: 1, scopes: []string{"read:repository"}},
+			held:   heldToken{ok: true, id: 1, scopes: []string{readRepository}},
 			want:   tokenPlan{revoke: []int64{1}, create: name(0), wake: now.Add(24 * time.Hour)},
 		},
 		{
@@ -185,7 +209,7 @@ func TestPlanToken(t *testing.T) {
 			name:   "a grace period without rotation keeps the replaced token after a scope change",
 			spec:   &hyperv1.AccessToken{Name: botToken, Scopes: scopes, GracePeriodMinutes: new(int32(15))},
 			family: []*g.AccessToken{tok(1, botToken)},
-			held:   heldToken{ok: true, id: 1, scopes: []string{"read:repository"}},
+			held:   heldToken{ok: true, id: 1, scopes: []string{readRepository}},
 			want:   tokenPlan{create: name(0), wake: now.Add(15 * time.Minute)},
 		},
 	}
