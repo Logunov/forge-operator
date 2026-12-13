@@ -82,14 +82,6 @@ var _ = Describe("Runner job queue", func() {
 		Expect(assigned).NotTo(HaveKey("ci/b-small"))
 	})
 
-	It("reads the forge and its version", func() {
-		for v, want := range map[string][3]int{"1.27.3": {1, 27, 3}, "v1.24.0": {1, 24, 0}, "28.4.0": {28, 4, 0},
-			"17.0.2+gitea-1.22.0": {17, 0, 2}, "1.26.0-rc1": {1, 26, 0}, "29": {29, 0, 0}} {
-			major, minor, patch := versionParts(v)
-			Expect([3]int{major, minor, patch}).To(Equal(want), v)
-		}
-	})
-
 	It("claims only the registrations of its own pods", func() {
 		runner := &hyperspikeiov1.Runner{ObjectMeta: metav1.ObjectMeta{Name: "build", Namespace: "ci"}}
 		name := ephemeralPodName(runner)

@@ -23,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 
 	hyperspikeiov1 "hyperspike.io/forge-operator/api/v1"
@@ -35,12 +36,12 @@ var _ = Describe("Runner config", func() {
 	render := func(r *hyperspikeiov1.Runner) *corev1.PodTemplateSpec {
 		GinkgoHelper()
 		sts := runnerStatefulSet(r, testTarget("https://git.example"))
-		Expect(applyRunnerConfig(r, &sts.Spec.Template, false)).To(Succeed())
+		Expect(applyRunnerConfig(r, &sts.Spec.Template, types.NamespacedName{}, false)).To(Succeed())
 		return &sts.Spec.Template
 	}
 	parse := func(r *hyperspikeiov1.Runner) map[string]any {
 		GinkgoHelper()
-		cfg, err := runnerConfigYAML(r, false)
+		cfg, err := runnerConfigYAML(r, types.NamespacedName{Name: "ci-forge", Namespace: "forges"}, false)
 		Expect(err).NotTo(HaveOccurred())
 		out := map[string]any{}
 		Expect(yaml.Unmarshal([]byte(cfg), &out)).To(Succeed())
@@ -108,6 +109,30 @@ var _ = Describe("Runner config", func() {
 		Expect(out).To(HaveKeyWithValue("runner", Not(HaveKey("capacity"))))
 		Expect(out).NotTo(HaveKey("cache"))
 		Expect(out).NotTo(HaveKey("container"))
+	})
+
+	It("labels a Kubernetes-backend Runner's job pods so the forge admits them", func() {
+		r := runner(hyperspikeiov1.RunnerSpec{
+			Backend: hyperspikeiov1.RunnerBackendKubernetes,
+			Labels:  []string{"ubuntu-latest:kubernetes://docker.gitea.com/runner-images:ubuntu-latest"},
+		})
+		Expect(parse(r)).To(HaveKeyWithValue("kubernetes", HaveKeyWithValue("pod_template",
+			HaveKeyWithValue("metadata", HaveKeyWithValue("labels", Equal(map[string]any{
+				"hyperspike.io/role":       "runner",
+				"hyperspike.io/runner":     "ci",
+				"hyperspike.io/runner-job": "true",
+				instanceLabel:              "ci-forge",
+				instanceNamespaceLabel:     "forges",
+			}))))))
+		// None of them is in the runner StatefulSet's selector, which would
+		// make it adopt job pods.
+		sts := runnerStatefulSet(r, testTarget("https://git.example"))
+		for k := range runnerJobPodLabels(r, types.NamespacedName{Name: "ci-forge", Namespace: "forges"}) {
+			Expect(sts.Spec.Selector.MatchLabels).NotTo(HaveKey(k))
+		}
+
+		r.Spec.Backend = hyperspikeiov1.RunnerBackendDocker
+		Expect(parse(r)).NotTo(HaveKey("kubernetes"))
 	})
 
 	It("mounts the config, points act_runner at it, and rolls the pods when it changes", func() {

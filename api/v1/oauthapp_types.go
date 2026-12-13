@@ -85,6 +85,12 @@ type OAuthAppSpec struct {
 
 // OAuthAppStatus is the observed state of an OAuthApp.
 type OAuthAppStatus struct {
+	// observedGeneration is the metadata.generation the controller last
+	// reconciled; the conditions describe that spec. It is behind
+	// metadata.generation while a spec change hasn't been reconciled yet.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
 	// applicationID is the id of the application in the forge.
 	// +optional
 	ApplicationID int64 `json:"applicationID,omitempty"`

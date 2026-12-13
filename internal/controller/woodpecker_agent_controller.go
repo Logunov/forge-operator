@@ -110,6 +110,7 @@ func (r *WoodpeckerAgentReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 	before := agent.DeepCopy()
 	res, err := r.reconcileAgent(ctx, agent)
+	agent.Status.ObservedGeneration = agent.Generation
 	changed := !equality.Semantic.DeepEqual(before.Status, agent.Status)
 	return finishStatus(ctx, r.Client, agent, before, changed, res, err)
 }

@@ -57,7 +57,7 @@ The agent's job runs in the **home repository**, not in the main repository or t
 2. The forge's webhook tells the operator. The operator starts the home repository's workflow with `workflow_dispatch`, passing the repository and issue number as inputs.
 3. The job runs on the agent's Runner. It clones the main repository, runs the command, and pushes a branch to the fork with the bot's token.
 4. The bot opens a PR from the fork.
-5. A person reads the change and approves its CI run, then reviews and merges as for any other PR.
+5. A person reads the change and approves its CI run. Who reviews it then depends on its [blast radius](software-factory-review-tiers.md): a low-risk PR is approved by the triage bot and merged by the queue, and a high-risk one waits for a named owner.
 
 ### Opting in
 
@@ -90,12 +90,22 @@ Each one stops the agent on the repositories it affects. None falls back to a we
 
 - **An approval for every push.** CI on an agent's PR waits for a person each time the bot pushes. Agents should run the tests in their own sandbox first, and not rely on CI to find their mistakes.
 - **No secrets in that CI.** A check that logs in to a registry, for example, fails on an agent's PR, as it does on any fork PR.
+- **Review sorted by risk, not size.** Without [review tiers](software-factory-review-tiers.md), every agent PR takes the same human review, and the queue grows faster than people can clear it.
 
 ## Security: keeping the agent in its sandbox
 
 [Agent runners](software-factory-agent-runners.md) limit the job pod. They don't limit what the agent can make *other* runners do, and that is a way out.
 
-All of this comes from reading Forgejo v17.0.2 and Gitea v1.27.3. None of it has been reproduced on a running forge yet.
+This comes from reading Forgejo v17.0.2 and Gitea v1.27.3, and the Phase 0 spike ([#857](https://github.com/hyperspike/forge-operator/issues/857)) reproduced it on both. `hack/spikes/sandbox-escape.sh gitea|forgejo` runs it again. It starts the forge and two org runners in Docker, `agents` and `ordinary`, and each job writes down which runner ran it and which secrets it got. Both forges gave the same results:
+
+| What the agent tried | Result on Gitea 1.27.3 and Forgejo 17.0.2 |
+|---|---|
+| Bot with write access pushes a branch that adds a workflow with `runs-on: ubuntu-latest` | Ran on `ordinary`, with the org's and the repository's secrets |
+| Bot with write access pushes a branch that changes only the script existing CI runs | The bot's script ran on `ordinary`, with both secrets |
+| A job in the main repository, on `agents`, pushes a branch with its automatic token | Pushed, on Gitea as well: its default permissions allow it |
+| The bot opens a PR from that branch | CI ran on `ordinary` with both secrets, without approval |
+| Restricted bot with read access pushes to its fork and opens a PR | The PR's run waited for approval and nothing ran |
+| Option A: job in a home repository, bot token as a home secret | The home job's token couldn't push to the main repository or the fork, and the bot's token couldn't push to the main repository. The bot pushed to its fork and opened a PR, whose run waited for approval |
 
 ### Two ways out
 
@@ -110,30 +120,31 @@ A bot with write access can therefore push a branch holding a workflow with `run
 **2. The job's automatic token.** The forge gives every job a token for the repository it runs in.
 
 - **On Forgejo it can always write**, unless the run is for a fork PR (`GetActionRepoPermission`). A workflow's `permissions` key only produces a warning.
-- **On Gitea its permissions can be limited**, by the workflow, the repository or the owner.
-- **Its pushes don't start workflows** on either forge, but a PR can. The agent could push a branch to the main repository with this token, then open a PR from that branch as the bot. Forgejo trusts every PR that isn't from a fork (`userIsImplicitlyTrustedWithPullRequest`), so the branch's workflows run with secrets and without approval.
+- **On Gitea its permissions can be limited**, by the workflow, the repository or the owner. By default it can write, as the spike showed.
+- **Its pushes don't start workflows** on either forge, but a PR can. The agent could push a branch to the main repository with this token, then open a PR from that branch as the bot. Both forges trust every PR that isn't from a fork (`userIsImplicitlyTrustedWithPullRequest` on Forgejo), so the branch's workflows run with secrets and without approval.
 
-So a bot that works from a fork, but whose job runs in the main repository, still has a way out on Forgejo.
+So a bot that works from a fork, but whose job runs in the main repository, still has a way out: on Forgejo always, and on Gitea unless the token's permissions are limited.
 
 ### Options
 
 | Option | Closes the bot's access | Closes the job token | Cost |
 |---|---|---|---|
 | **A. Fork for branches, home repository for jobs** | Yes | Yes: the token can write only to the home repository | The operator starts the jobs, and manages forks |
-| **B. Fork for branches, jobs in the main repository** | Yes | On Gitea only, with `permissions` | The operator manages forks |
+| **B. Fork for branches, jobs in the main repository** | Yes | On Gitea only, with `permissions` (not tried by the spike) | The operator manages forks |
 | **C. Jobs in the fork** | Yes | Yes: the token can write only to the fork | Actions must be on in the fork. The main repository's own workflows come with it, and syncing the fork overwrites the agent's workflow |
 | **D. Only agent runners serve the main repository** | Egress yes, secrets no | Egress yes, secrets no | The team's own CI has to run in the sandbox too |
 | **E. Protected files.** A branch rule stops changes to workflow files | New workflows only, not the scripts that CI runs | The same | Also blocks people, unless Gitea's bypass list is used |
 
-**Proposal: A.** It uses the boundary both forges already have for code they don't trust, and leaves the agent no token that can write to the main repository.
+**Decision: A.** It uses the boundary both forges already have for code they don't trust, and leaves the agent no token that can write to the main repository. The spike ran it end to end on both forges.
 
-**The bot must be a restricted user.** Both forges then always ask for approval before they run a fork PR's workflows (`ifNeedApprovalWith` on Gitea, `userIsExplicitlyTrustedWithPullRequest` on Forgejo). An unrestricted user stops being asked once one of their PRs is merged on Gitea, or once someone chooses to always trust them on Forgejo. `User` has no field for this today, so `bot: true` should set it.
+**The bot must be a restricted user.** Both forges then always ask for approval before they run a fork PR's workflows (`ifNeedApprovalWith` on Gitea, `userIsExplicitlyTrustedWithPullRequest` on Forgejo). An unrestricted user stops being asked once one of their PRs is merged on Gitea, or once someone chooses to always trust them on Forgejo. `User` has no field for this today, so `bot: true` sets it. A restricted user sees only what it is given, so the bot needs read access to each main repository (as a collaborator or through a team) to fork it and open PRs. With that, the spike's restricted bot forked and opened PRs on both forges.
 
 ### What remains
 
 - **An agent's repositories aren't separated from each other.** One bot token covers every repository that opted in to the agent, so text in one repository's issue could steer it into reading another. Repositories that must not see each other need separate agents. `AgentRun`'s token per run would fix this on Forgejo.
+- **The owner's secrets reach the home repository.** In the spike, the home job got the org's Actions secret. A home repository in the main repositories' org therefore gives the agent every org-level secret. Home repositories need an owner whose Actions secrets the agent may see, such as an org of their own that the agent runner serves.
 - **The home repository's default branch must be protected**, so that a job can't use its automatic token to change the workflow that later jobs run.
-- **Forge-wide runners take jobs from every org.** An agent doesn't start while one exists. That rules out agents on forges that use them, so the docs have to show how to move those runners to orgs.
+- **Forge-wide runners take jobs from every org.** Pushes to the bot's fork start runs in the fork, too: in the spike they waited, because no runner served the bot's namespace. A forge-wide runner would run them outside the sandbox. An agent doesn't start while one exists. That rules out agents on forges that use them, so the docs have to show how to move those runners to orgs.
 - **`pull_request_target` workflows** run from the base branch with secrets. One that checks out the PR's code gives the sandbox away again. The docs must warn about it.
 - **Approval is a person's judgement.** The reviewer has to look at workflow and build file changes *before* approving the run, not only before merging.
 
@@ -144,7 +155,7 @@ So a bot that works from a fork, but whose job runs in the main repository, stil
 ## Open questions
 
 - **Image per agent.** A Runner's label picks the job's image. Can a workflow's `container.image` override it on gitea-runner's Kubernetes backend? If so, the agent could carry its own `image`, and one Runner could serve agents with different tools.
-- **Permissions.** Can a restricted bot with read access open a PR on both forges? Forgejo's code asks only for read access. Can a Forgejo repo-limited token cover the main repositories and the forks?
+- **Permissions.** A restricted bot with read access can fork and open a PR on both forges (spike). Can a Forgejo repo-limited token cover the main repositories and the forks?
 - **Finding other runners.** Can the operator list every runner that could take the home repository's jobs, on both forges, including ones it didn't create?
 - **Missed webhooks.** Should the operator also look for labelled issues now and then, as Ephemeral Runners poll the job queue?
 - **Runs per issue.** With read access the bot can't add labels, so it can't start itself. Should there still be a limit on how often one issue can start it?
@@ -160,4 +171,4 @@ So a bot that works from a fork, but whose job runs in the main repository, stil
 ## Entry criteria
 
 - [Bot users](software-factory-bot-users.md) and [agent runners](software-factory-agent-runners.md) have shipped.
-- The sandbox escape spike has picked an option.
+- ~~The sandbox escape spike has picked an option.~~ A, in [#857](https://github.com/hyperspike/forge-operator/issues/857).

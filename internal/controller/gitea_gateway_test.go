@@ -117,12 +117,12 @@ var _ = Describe("Gitea Gateway API", func() {
 			proxies := namespacePeer("envoy-gateway-system")
 			g.Spec.NetworkPolicy.IngressFrom = []netv1.NetworkPolicyPeer{proxies}
 			g.Spec.Gateway.SSH = &hyperspikeiov1.GatewaySSHSpec{Enabled: true}
-			np := giteaNetworkPolicy(g, "")
+			np := giteaNetworkPolicy(g, "", forgeClients{runners: []string{"ci"}})
 			Expect(np.Spec.Ingress[0].From).To(ContainElement(proxies))
 			Expect(np.Spec.Ingress[1].From).To(ContainElement(proxies))
 
 			g.Spec.Gateway.SSH.Enabled = false
-			np = giteaNetworkPolicy(g, "")
+			np = giteaNetworkPolicy(g, "", forgeClients{runners: []string{"ci"}})
 			Expect(np.Spec.Ingress[1].From).NotTo(ContainElement(proxies))
 		})
 	})

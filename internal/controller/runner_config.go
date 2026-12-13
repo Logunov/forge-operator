@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/yaml"
@@ -48,9 +49,10 @@ func runnerConfigName(runner *hyperv1.Runner) string {
 // runnerConfigFile is the part of gitea-runner's config.yaml the operator
 // writes. gitea-runner fills in defaults for whatever is left out.
 type runnerConfigFile struct {
-	Runner    runnerConfigSection     `json:"runner"`
-	Cache     *runnerConfigCache      `json:"cache,omitempty"`
-	Container *runnerConfigContainers `json:"container,omitempty"`
+	Runner     runnerConfigSection     `json:"runner"`
+	Cache      *runnerConfigCache      `json:"cache,omitempty"`
+	Container  *runnerConfigContainers `json:"container,omitempty"`
+	Kubernetes *runnerConfigKubernetes `json:"kubernetes,omitempty"`
 }
 
 type runnerConfigSection struct {
@@ -75,6 +77,43 @@ type runnerConfigCache struct {
 
 type runnerConfigContainers struct {
 	Network string `json:"network,omitempty"`
+}
+
+// runnerConfigKubernetes configures gitea-runner's Kubernetes backend.
+type runnerConfigKubernetes struct {
+	// PodTemplate is merged under every job pod the runner starts,
+	// metadata included; the runner's own labels win over its labels.
+	PodTemplate map[string]any `json:"pod_template,omitempty"`
+}
+
+// Labels on the job pods of a Kubernetes-backend Runner. They aren't
+// labels(runner.Name): that set is the runner StatefulSet's selector, and
+// a StatefulSet adopts orphan pods that match it.
+const (
+	// runnerNameLabel names the Runner whose runner started the job pod.
+	runnerNameLabel = "hyperspike.io/runner"
+	// runnerJobLabel marks a pod as a job pod rather than a runner pod.
+	runnerJobLabel = "hyperspike.io/runner-job"
+)
+
+// labelTrue is the value of a label that marks an object as something.
+const labelTrue = "true"
+
+// runnerJobPodLabels are the labels of a Kubernetes-backend Runner's job
+// pods. roleLabel lets them reach the forge's HTTP and SSH ports, which the
+// forge's NetworkPolicy admits, with forgeLabels, from the namespaces of
+// its Runners, as it does the runner pods that check code out for the
+// Docker backend.
+func runnerJobPodLabels(runner *hyperv1.Runner, forge types.NamespacedName) map[string]any {
+	l := map[string]any{
+		roleLabel:       roleRunner,
+		runnerNameLabel: runner.Name,
+		runnerJobLabel:  labelTrue,
+	}
+	for k, v := range forgeLabels(forge) {
+		l[k] = v
+	}
+	return l
 }
 
 // defaultRunnerShutdownMinutes is how long a stopping runner lets its jobs
@@ -117,7 +156,7 @@ func literal(v string) string {
 //
 // forgejo renders it for forgejo-runner, which doesn't expand ${NAME}, so
 // nothing is escaped.
-func runnerConfigYAML(runner *hyperv1.Runner, forgejo bool) (string, error) {
+func runnerConfigYAML(runner *hyperv1.Runner, forge types.NamespacedName, forgejo bool) (string, error) {
 	literal := literal
 	if forgejo {
 		literal = func(v string) string { return v }
@@ -146,6 +185,13 @@ func runnerConfigYAML(runner *hyperv1.Runner, forgejo bool) (string, error) {
 			out.Container = &runnerConfigContainers{Network: literal(cfg.Network)}
 		}
 	}
+	// forgejo-runner has no Kubernetes backend; Forgejo's Kubernetes-backend
+	// Runners are Persistent, and run gitea-runner.
+	if kubernetesBackend(runner) && !forgejo {
+		out.Kubernetes = &runnerConfigKubernetes{PodTemplate: map[string]any{
+			"metadata": map[string]any{"labels": runnerJobPodLabels(runner, forge)},
+		}}
+	}
 	b, err := yaml.Marshal(out)
 	if err != nil {
 		return "", err
@@ -156,8 +202,8 @@ func runnerConfigYAML(runner *hyperv1.Runner, forgejo bool) (string, error) {
 // applyRunnerConfig mounts config.yaml into the runner container, points
 // gitea-runner at it, and stamps its hash on the pod template so a change
 // rolls the pods.
-func applyRunnerConfig(runner *hyperv1.Runner, tmpl *corev1.PodTemplateSpec, forgejo bool) error {
-	cfg, err := runnerConfigYAML(runner, forgejo)
+func applyRunnerConfig(runner *hyperv1.Runner, tmpl *corev1.PodTemplateSpec, forge types.NamespacedName, forgejo bool) error {
+	cfg, err := runnerConfigYAML(runner, forge, forgejo)
 	if err != nil {
 		return err
 	}
@@ -185,9 +231,10 @@ func applyRunnerConfig(runner *hyperv1.Runner, tmpl *corev1.PodTemplateSpec, for
 // upsertRunnerConfig writes the ConfigMap holding config.yaml. It runs
 // before the StatefulSet is updated, so the pods never mount a ConfigMap
 // that doesn't exist yet.
-func (r *RunnerReconciler) upsertRunnerConfig(ctx context.Context, runner *hyperv1.Runner, forgejo bool) error {
+func (r *RunnerReconciler) upsertRunnerConfig(ctx context.Context, runner *hyperv1.Runner,
+	forge types.NamespacedName, forgejo bool) error {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: runnerConfigName(runner), Namespace: runner.Namespace}}
-	cfg, err := runnerConfigYAML(runner, forgejo)
+	cfg, err := runnerConfigYAML(runner, forge, forgejo)
 	if err != nil {
 		return err
 	}

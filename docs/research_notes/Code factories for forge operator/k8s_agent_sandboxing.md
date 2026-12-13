@@ -139,7 +139,104 @@ Forgejo now supports exactly the primitive needed. "Authorized Integrations" acc
 - This mirrors forge-operator's existing IRSA/GKE WI/Azure WI binding of a role to the Gitea SA.
 
 ### Gaps
-- SPIFFE/SPIRE use for agents was not researched. Whether a K8s SA token passes Forgejo's checks (same-host `jwks_uri`, `https` issuer) is unverified.
+- Whether a K8s SA token passes Forgejo's checks (same-host `jwks_uri`, `https` issuer) is unverified. SPIFFE/SPIRE is covered in §5a.
+
+## 5a. SPIFFE/SPIRE across the projects we track (added 11 Dec 2026)
+
+### Takeaway
+SPIFFE has become the common identity layer for agents within the past few months. Agent Substrate gives every actor an X.509 SVID by default. agentgateway (v1.5.0) and ToolHive (v0.67.0) consume SVIDs natively. **Both the Claude API and the OpenAI API now accept JWT-SVIDs through workload identity federation**, so an agent's SPIFFE identity can replace a static LLM key. In contrast, agent-sandbox, kagent, LiteLLM, llm-d, OpenHands, Coder, Gitea and Forgejo have no SPIFFE support. The rest of the infrastructure is moving too: Kubernetes Pod Certificates are reportedly GA in 1.37, cert-manager has csi-driver-spiffe, and Cilium mutual auth is still beta and SPIRE-only.
+
+### Cited Findings
+- **Agent Substrate (Apache-2.0; 1.0.0 on 5 Nov 2026, v1.0.1 on 20 Nov, v1.1.0-rc.3 on 11 Dec):**
+  - "Every actor receives a short lifetime (1h) SPIFFE ID X.509 certificate and on-demand actor JWTs" — [security.md](https://github.com/agent-substrate/substrate/blob/main/docs/security/security.md); [README](https://github.com/agent-substrate/substrate)
+  - The repo ships `cmd/podcertcontroller`, a "polyfill that provides Pod Certificate signers that will eventually ship in upstream Kubernetes". The docs read here did not say which signer or CA issues actor SVIDs. Neither SPIRE nor cert-manager is mentioned.
+  - Ingress is allowlisted by SPIFFE ID (`ingressAllowedSPIFFEIDs` / `--ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/ate-system/sa/atenet-client`). Per-atespace ingress authz is tracked in #3589 — [identity.md](https://github.com/agent-substrate/substrate/blob/main/docs/security/identity.md)
+  - **Actor JWTs:**
+    - Minted via `Control.MintActorJwt` and called by the egress gateway.
+    - Default issuer is `https://idp.<namespace>.svc`.
+    - `sub` = `actor/<atespace>/<name>`. Verifiers must reject `worker-for-actor/...` subjects, which are signed with the same keys.
+    - `aud` is a caller-chosen array of 1–16 values.
+    - Claim `actor.ate.dev` = {atespace, actorName, actorUID}. An optional `cnf.x5t#S256` binds the token to the client cert.
+    - Algorithm is ES256 or RS256. TTL is 300–3600 s.
+    - Tokens stay valid until `exp` even after the actor is deleted.
+    - Source: [actor-jwts.md](https://github.com/agent-substrate/substrate/blob/main/docs/guides/actor-jwts.md)
+  - **Issue #124 "Actor Identity" (P0, milestone 1.0.0):** closed as completed on 21 Oct 2026 through 3 sub-issues (#734, #802, #932). The maintainer leaned toward "something similar to k8s projected token and podCertificate volumes". Commenters proposed the SPIFFE Workload API or the SPIFFE broker API, and no maintainer adopted either. **Actors do not appear to get a Workload API socket** — [#124](https://github.com/agent-substrate/substrate/issues/124)
+  - **Critique:** the credential-provider call carries only the secret URI and the actor's SPIFFE ID, and nothing says whom the actor is acting for. Per-user (RFC 8693) delegation therefore can't be checked — [Brennenstuhl, 9 Nov 2026](https://www.janbrennenstuhl.eu/agent-substrate-identity/)
+- **kubernetes-sigs/agent-sandbox:** no SPIFFE integration was found. A Pulumi recap describes the stack as split: agent-sandbox for isolation, kagenti for identity, kagent for agent logic, and Agent Substrate for density — [Pulumi](https://www.pulumi.com/blog/kubernetes-agent-sandbox/)
+- **kagent (Solo.io):** no SPIFFE/SPIRE support was found. Do not confuse it with **kagenti** (IBM/Red Hat). kagenti uses spiffe-helper to fetch X.509 SVIDs from SPIRE and registers each agent as a Keycloak OAuth2 client through an AuthBridge webhook. Its identity stack (SPIRE, Keycloak, Istio mTLS) is off by default, and builds are described as alpha — [kagenti components](https://github.com/kagenti/kagenti/blob/main/docs/components.md); [Red Hat ET](https://next.redhat.com/2026/03/05/zero-trust-ai-agents-on-kubernetes-what-i-learned-deploying-multi-agent-systems-on-kagenti/)
+- **agentgateway v1.5.0:**
+  - It sources its mTLS identity and trust bundle from the SPIFFE Workload API, configured with a `spiffe` block on `AgentgatewayParameters`. The controller mounts the socket, and SVIDs rotate without a restart.
+  - Listeners and backends opt in individually (`backend.tls.certificateSource: SPIFFE`).
+  - `source.spiffeId` is exposed to CEL policy.
+  - Startup fails closed if no SVID is available.
+  - Legacy Istio identity TLV support was removed.
+  - Pin the backend SPIFFE ID. Otherwise mTLS only proves "some workload in the trust domain".
+  - Sources: [v1.5.0 release](https://github.com/agentgateway/agentgateway/releases/tag/v1.5.0); [release notes](https://agentgateway.dev/docs/kubernetes/latest/reference/release-notes/); [webofmike](https://dev.to/webofmike/bind-mcp-servers-to-workload-identities-1nhi)
+  - A Solo workshop combines Istio ambient, multicluster SPIFFE, WIMSE WIT egress and RFC 8693 OBO — [workshop](https://github.com/rvennam/istio-agentgateway-identity-workshop)
+- **ToolHive v0.67.0:**
+  - Its auth server adds a `client_credentials` grant bound to a verified SPIFFE identity, with grant types chosen per association. `resources` is now required for SPIFFE workloads, and `audiences` is deprecated.
+  - SPIFFE client-auth is exposed through the operator CRDs (PR #6500), and there is a SPIRE e2e harness (PR #7194). No official docs page was found.
+  - Sources: [#7173](https://github.com/stacklok/toolhive/pull/7173); [#6500](https://github.com/stacklok/toolhive/pull/6500); [#7194](https://github.com/stacklok/toolhive/pull/7194)
+- **Claude API Workload Identity Federation (GA June 2026):**
+  - Accepts SPIRE JWT-SVIDs only, not X.509-SVIDs.
+  - `aud` must be `https://api.anthropic.com`.
+  - The SPIRE OIDC discovery URL is registered as an issuer in Console → Settings → Workload identity.
+  - Federation rules match `sub` (SPIFFE ID), optionally with `subject_prefix`, and map it to a service account that gets a short-lived access token.
+  - Kubernetes SA tokens, GitHub Actions, AWS/GCP/Entra/Okta are also supported.
+  - Sources: [SPIFFE guide](https://platform.claude.com/docs/en/manage-claude/wif-providers/spiffe); [WIF overview](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation)
+- **OpenAI API and Codex:** also accept JWT-SVIDs, not X.509, through WIF. Codex can request a JWT-SVID straight from a local SPIRE Agent socket — [OpenAI SPIFFE guide](https://developers.openai.com/api/docs/guides/workload-identity-federation/spiffe); [Codex WIF](https://help.openai.com/en/articles/20001726-codex-workload-identity-federation)
+- **LiteLLM / llm-d:** no SPIFFE support was found. LiteLLM cannot attach SPIFFE-derived provider credentials (noted in [llm4s #1354](https://github.com/llm4s/llm4s/issues/1354)). Separately, the LiteLLM auth-path SQLi CVE-2026-42208 is fixed in ≥ v1.83.7 — [Sysdig](https://www.sysdig.com/blog/cve-2026-42208-targeted-sql-injection-against-litellms-authentication-path-discovered-36-hours-following-vulnerability-disclosure)
+- **OpenHands / Coder:** nothing found.
+- **Forgejo / Gitea:**
+  - Neither has native SPIFFE support.
+  - Forgejo's Generic JWT Authorized Integration matches tokens on `iss` + `aud` and needs an `https` OIDC-discoverable issuer with a same-host `jwks_uri`.
+  - JWT-SVIDs carry `sub`/`aud`/`exp`, and SPIRE's OIDC Discovery Provider serves discovery and JWKS from one host, so a SPIRE issuer *should* fit. This is untested.
+  - Sources: [Forgejo](https://forgejo.org/docs/latest/user/api/authorized-integrations/); [JWT-SVID spec](https://spiffe.io/docs/latest/spiffe-specs/jwt-svid/)
+- **Cilium mutual authentication:**
+  - Still **beta** in 1.20.5 and validated only with SPIRE. The Helm chart can install SPIRE.
+  - Workload IDs are derived from Cilium security identities and enforced per port with `authentication.mode: required`.
+  - The ztunnel mTLS path added in 1.19 is not SPIRE-backed — [Cilium docs](https://docs.cilium.io/en/stable/network/servicemesh/mutual-authentication/mutual-authentication/); [dev.to analysis](https://dev.to/kanywst/spiffe-compliance-deep-dive-5e29)
+- **cert-manager csi-driver-spiffe:**
+  - A CSI driver that mounts per-pod X.509 SVIDs, with the key kept on the node and automatic renewal.
+  - It does not issue JWT-SVIDs.
+  - The approver's signer-name default is empty, which approves all signers.
+  - Sources: [docs](https://cert-manager.io/docs/usage/csi-driver-spiffe/); [repo](https://github.com/cert-manager/csi-driver-spiffe)
+- **Kubernetes Pod Certificates (KEP-4317) and ClusterTrustBundles (KEP-3257):**
+  - Reportedly GA in v1.37 (26 Aug 2026). That claim comes from secondary blogs and was not checked against the release notes.
+  - Core ships no signer. Agent Substrate's `podcertcontroller` is one polyfill.
+  - Sources: [iotdigitaltwinplm](https://iotdigitaltwinplm.com/kubernetes-1-37-pod-certificates-cluster-trust-bundles-ga-workload-identity-2026/); [bex.co](https://bex.co/blog/2026/09/23/pod-certificates-agent-sandbox-deploy-credentials)
+- **Standards:**
+  - SPIFFE added a WIT-SVID profile (WIMSE Workload Identity Token), marked Incubating as of Aug 2026. About 19 WIMSE drafts were active, many of them about agents.
+  - The consensus caveat: a SPIFFE ID names the runtime, not the user it acts for.
+  - Sources: [arXiv 2604.23280](https://arxiv.org/pdf/2604.23280); [Security Boulevard](https://securityboulevard.com/2026/08/workload-identity-for-agents-spiffe-spire-vs-oauth-client-credentials/) (secondary)
+
+### Inferences
+- **LLM credentials (revises §4):** with Claude and OpenAI both accepting JWT-SVIDs, Model A (a gateway holds the key) is no longer the only keyless option. The agent, or agentgateway on its behalf, can exchange a JWT-SVID for a short-lived provider token. We still want the gateway for policy, metering and KV-cache routing. The difference is that it need not hold a static key.
+- **Forge credentials:** on Forgejo, a Generic JWT integration could trust either of two issuers. Gitea still needs operator-minted PATs.
+
+  | Issuer | Integration rule |
+  |---|---|
+  | SPIRE's OIDC discovery provider | Pin `sub` to the agent's SPIFFE ID |
+  | Agent Substrate's actor-JWT IdP | Pin `sub = actor/<atespace>/<name>` |
+
+  The Substrate IdP defaults to the in-cluster `https://idp.<ns>.svc`, which Forgejo can reach in-cluster if it trusts the CA.
+- **What to issue SVIDs with:**
+  - forge-operator already depends on cert-manager, so csi-driver-spiffe is the cheapest X.509-SVID source. It cannot mint the JWT-SVIDs that the LLM providers require.
+  - SPIRE covers both SVID types and Cilium mutual auth, but costs real operational effort.
+  - Pod Certificates are the likely long-term answer once a signer exists.
+  - Recommendation: don't pick one in the CRD. Accept "an OIDC issuer + subject" and "a SPIFFE trust domain" as inputs.
+- **Delegation:** none of these projects carries "on behalf of which human or issue". forge-operator knows this (the webhook event, the issue author) and could put it in the forge token it mints. That is a place it adds value over the runtimes.
+
+### Gaps
+- Not verified:
+  - Which CA signs Agent Substrate actor SVIDs.
+  - The actor SPIFFE ID format.
+  - Whether a Workload API or broker API is planned post-#124.
+  - Agent Substrate's operator-install, egress-credential-injection and credprovider.proto docs (not read).
+  - The Kubernetes 1.37 Pod Certificates GA, from primary sources.
+  - The exact agentgateway field names against current docs.
+  - Whether Forgejo accepts a SPIRE OIDC issuer in practice.
+- Not searched: kgateway, Envoy AI Gateway, Istio ambient as an alternative SVID source.
 
 ## 6. MCP deployment on Kubernetes (ToolHive, kagent, gateways)
 
