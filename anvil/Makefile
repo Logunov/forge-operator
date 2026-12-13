@@ -21,7 +21,7 @@ BACKEND ?= gitea
 
 # forgejo.org can't be fetched as a Go module, so the forgejo backend builds
 # against a pinned checkout (see backends/forgejo/go.mod).
-FORGEJO_VERSION ?= v17.0.2
+FORGEJO_VERSION ?= v17.0.3
 FORGEJO_REPO ?= https://codeberg.org/forgejo/forgejo.git
 FORGEJO_MIRROR ?= https://code.forgejo.org/forgejo/forgejo.git
 FORGEJO_SRC := backends/forgejo/.forgejo-src
