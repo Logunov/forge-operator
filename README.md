@@ -92,7 +92,7 @@ spec:
     certificate: {}  # issue the public certificate from certIssuer
 ```
 
-Setting `spec.image` to a Forgejo image (e.g. `codeberg.org/forgejo/forgejo:17.0.2`)
+Setting `spec.image` to a Forgejo image (e.g. `codeberg.org/forgejo/forgejo:17.0.3`)
 deploys [Forgejo](docs/gitea/forgejo.md) instead. The operator supports
 Gitea 1.20 and Forgejo 11 and later.
 
