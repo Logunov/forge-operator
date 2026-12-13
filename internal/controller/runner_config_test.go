@@ -41,7 +41,7 @@ var _ = Describe("Runner config", func() {
 	}
 	parse := func(r *hyperspikeiov1.Runner) map[string]any {
 		GinkgoHelper()
-		cfg, err := runnerConfigYAML(r, types.NamespacedName{Name: "ci-forge", Namespace: "forges"}, false)
+		cfg, err := runnerConfigYAML(r, types.NamespacedName{Name: "ci-forge", Namespace: forgesNamespace}, false)
 		Expect(err).NotTo(HaveOccurred())
 		out := map[string]any{}
 		Expect(yaml.Unmarshal([]byte(cfg), &out)).To(Succeed())
@@ -122,12 +122,12 @@ var _ = Describe("Runner config", func() {
 				"hyperspike.io/runner":     "ci",
 				"hyperspike.io/runner-job": "true",
 				instanceLabel:              "ci-forge",
-				instanceNamespaceLabel:     "forges",
+				instanceNamespaceLabel:     forgesNamespace,
 			}))))))
 		// None of them is in the runner StatefulSet's selector, which would
 		// make it adopt job pods.
 		sts := runnerStatefulSet(r, testTarget("https://git.example"))
-		for k := range runnerJobPodLabels(r, types.NamespacedName{Name: "ci-forge", Namespace: "forges"}) {
+		for k := range runnerJobPodLabels(r, types.NamespacedName{Name: "ci-forge", Namespace: forgesNamespace}) {
 			Expect(sts.Spec.Selector.MatchLabels).NotTo(HaveKey(k))
 		}
 

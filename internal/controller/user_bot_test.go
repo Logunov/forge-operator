@@ -353,7 +353,7 @@ var _ = Describe("User bots", func() {
 			Expect(botAdminSecretRefs(u)).To(BeEmpty())
 			u.Spec.Tokens = []hyperspikeiov1.AccessToken{{Name: botToken, Scopes: []string{"write:repository"}}}
 			Expect(botAdminSecretRefs(u)).To(ConsistOf(DEFAULT + "/bot-forge-admin"))
-			u.Spec.Instance.Namespace = "forges"
+			u.Spec.Instance.Namespace = forgesNamespace
 			Expect(botAdminSecretRefs(u)).To(ConsistOf("forges/bot-forge-admin"))
 			u.Spec.Bot = false
 			Expect(botAdminSecretRefs(u)).To(BeEmpty())

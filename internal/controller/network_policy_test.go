@@ -35,6 +35,9 @@ import (
 	hyperspikeiov1 "hyperspike.io/forge-operator/api/v1"
 )
 
+// forgesNamespace is a Forge namespace other than the test default.
+const forgesNamespace = "forges"
+
 var _ = Describe("NetworkPolicies", func() {
 	ctx := context.Background()
 	const opNS = "forge-operator-system"
@@ -166,11 +169,11 @@ var _ = Describe("NetworkPolicies", func() {
 	It("labels runner pods with their role and Forge, outside the immutable selector", func() {
 		runner := &hyperspikeiov1.Runner{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: DEFAULT}, Spec: hyperspikeiov1.RunnerSpec{Replicas: new(int32(1))}}
 		t := testTarget("http://git")
-		t.forge = types.NamespacedName{Name: "ci-forge", Namespace: "forges"}
+		t.forge = types.NamespacedName{Name: "ci-forge", Namespace: forgesNamespace}
 		sts := runnerStatefulSet(runner, t)
 		Expect(sts.Spec.Template.Labels).To(HaveKeyWithValue(roleLabel, roleRunner))
 		Expect(sts.Spec.Template.Labels).To(HaveKeyWithValue(instanceLabel, "ci-forge"))
-		Expect(sts.Spec.Template.Labels).To(HaveKeyWithValue(instanceNamespaceLabel, "forges"))
+		Expect(sts.Spec.Template.Labels).To(HaveKeyWithValue(instanceNamespaceLabel, forgesNamespace))
 		for _, k := range []string{roleLabel, instanceLabel, instanceNamespaceLabel} {
 			Expect(sts.Spec.Selector.MatchLabels).NotTo(HaveKey(k))
 		}
