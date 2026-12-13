@@ -576,6 +576,8 @@ The agent is contained only while all of these hold:
   mustn't see each other need separate agents. On Forgejo, a token can be
   [limited to repositories](../resources/users.md#limiting-a-token-to-repositories),
   but only to ones that exist when it's created, which the forks may not.
+  Even then, a token with `write:issue` can open issues and comment on
+  any public repository whose owning user or org is public too.
 - **The gateway can't tell agents apart.** Job pods call it without a
   credential, so its logs show only their addresses. Run a gateway per
   agent to account for each one's spending.
