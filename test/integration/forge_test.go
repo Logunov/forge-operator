@@ -39,6 +39,9 @@ import (
 // iniTrue is true in the forge's app.ini, set through GITEA__ variables.
 const iniTrue = "true"
 
+// giteaKind is the name of the Gitea forge kind the suite runs against.
+const giteaKind = "gitea"
+
 const (
 	defaultGiteaImage   = "gitea/gitea:1.27.3"
 	defaultForgejoImage = "codeberg.org/forgejo/forgejo:17.0.3"
@@ -56,7 +59,7 @@ type forgeKind struct {
 }
 
 var forgeKinds = []forgeKind{
-	{name: "gitea", image: defaultGiteaImage, binary: "gitea", imageEnv: "GITEA_IMAGE"},
+	{name: giteaKind, image: defaultGiteaImage, binary: "gitea", imageEnv: "GITEA_IMAGE"},
 	{name: "forgejo", image: defaultForgejoImage, binary: "forgejo", imageEnv: "FORGEJO_IMAGE"},
 }
 

@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	g "code.gitea.io/sdk/gitea"
@@ -96,54 +97,27 @@ const botPasswordLength = 32
 // tokenAPI lists, creates and deletes one user's access tokens.
 type tokenAPI interface {
 	list(ctx context.Context) (map[string]*g.AccessToken, error)
-	create(ctx context.Context, name string, scopes []string) (*g.AccessToken, error)
+	// create makes a token, limited to repos ("owner/name") when there are
+	// any.
+	create(ctx context.Context, name string, scopes, repos []string) (*g.AccessToken, error)
 	// remove deletes a token; one already gone is fine.
 	remove(ctx context.Context, id int64) error
 }
 
-// sdkTokens acts on the tokens of the user the SDK client is signed in as.
-type sdkTokens struct{ h *g.Client }
-
-func (t sdkTokens) list(context.Context) (map[string]*g.AccessToken, error) {
-	tokens := map[string]*g.AccessToken{}
-	for page := 1; ; page++ {
-		batch, _, err := t.h.ListAccessTokens(g.ListAccessTokensOptions{
-			ListOptions: g.ListOptions{Page: page, PageSize: giteaPageSize},
-		})
-		if err != nil {
-			return nil, fmt.Errorf("listing access tokens as the user: %w", err)
-		}
-		for _, tok := range batch {
-			tokens[tok.Name] = tok
-		}
-		if len(batch) < giteaPageSize {
-			return tokens, nil
-		}
-	}
-}
-
-func (t sdkTokens) create(_ context.Context, name string, scopes []string) (*g.AccessToken, error) {
-	s := make([]g.AccessTokenScope, 0, len(scopes))
-	for _, scope := range scopes {
-		s = append(s, g.AccessTokenScope(scope))
-	}
-	created, _, err := t.h.CreateAccessToken(g.CreateAccessTokenOption{Name: name, Scopes: s})
-	return created, err
-}
-
-func (t sdkTokens) remove(_ context.Context, id int64) error {
-	if resp, err := t.h.DeleteAccessToken(id); err != nil && !isNotFound(resp) {
-		return err
-	}
-	return nil
-}
-
-// adminTokens acts on another user's tokens as the forge's admin, at path:
-// /api/v1/users/{name}/tokens, signed in with the admin's password, or
-// Forgejo's /api/v1/admin/users/{name}/tokens, with the admin token.
+// adminTokens acts on a user's tokens at path: /api/v1/users/{name}/tokens,
+// signed in as the user or the admin with a password, or Forgejo's
+// /api/v1/admin/users/{name}/tokens, with the admin token. The SDK's token
+// calls act only on the signed-in user, and can't limit a token to
+// repositories.
 type adminTokens struct {
 	call forgeCaller
 	path string
+}
+
+// tokenRepository is a repository in Forgejo's CreateAccessTokenOption.
+type tokenRepository struct {
+	Owner string `json:"owner"`
+	Name  string `json:"name"`
 }
 
 func (t adminTokens) list(ctx context.Context) (map[string]*g.AccessToken, error) {
@@ -163,10 +137,18 @@ func (t adminTokens) list(ctx context.Context) (map[string]*g.AccessToken, error
 	}
 }
 
-func (t adminTokens) create(ctx context.Context, name string, scopes []string) (*g.AccessToken, error) {
+func (t adminTokens) create(ctx context.Context, name string, scopes, repos []string) (*g.AccessToken, error) {
+	body := map[string]any{"name": name, "scopes": scopes}
+	if len(repos) > 0 {
+		limit := make([]tokenRepository, 0, len(repos))
+		for _, r := range repos {
+			owner, repo, _ := strings.Cut(r, "/")
+			limit = append(limit, tokenRepository{Owner: owner, Name: repo})
+		}
+		body["repositories"] = limit
+	}
 	created := &g.AccessToken{}
-	if _, err := t.call(ctx, http.MethodPost, t.path,
-		map[string]any{"name": name, "scopes": scopes}, created); err != nil {
+	if _, err := t.call(ctx, http.MethodPost, t.path, body, created); err != nil {
 		return nil, err
 	}
 	if created.Token == "" {
@@ -212,20 +194,20 @@ func (r *userSync) caller() forgeCaller {
 // the admin with the password from the <forge>-admin Secret. A forge
 // reached through a connection has no such Secret.
 func (r *userSync) tokensFor(ctx context.Context, user *hyperv1.User) (tokenAPI, error) {
+	path := "/api/v1/users/" + url.PathEscape(user.Name) + "/tokens"
 	if !user.Spec.Bot {
-		h, err := r.asUser(ctx, user)
+		pw, err := r.existingPassword(ctx, user)
 		if err != nil {
 			return nil, err
 		}
-		return sdkTokens{h: h}, nil
+		return adminTokens{call: r.signedIn(user.Name, pw), path: path}, nil
 	}
 	f, err := r.forgeInfo()
 	if err != nil {
 		return nil, err
 	}
-	name := url.PathEscape(user.Name)
 	if f.adminTokenAPI {
-		return adminTokens{call: r.caller(), path: "/api/v1/admin/users/" + name + "/tokens"}, nil
+		return adminTokens{call: r.caller(), path: "/api/v1/admin/users/" + url.PathEscape(user.Name) + "/tokens"}, nil
 	}
 	git := r.h.Instance
 	if git == nil {
@@ -245,16 +227,19 @@ func (r *userSync) tokensFor(ctx context.Context, user *hyperv1.User) (tokenAPI,
 	if admin == "" || pw == "" {
 		return nil, fmt.Errorf("the Secret %s-admin has no %s or %s", git.Name, USERNAME, PASSWORD)
 	}
-	call := r.basic
-	if call == nil {
-		call = func(user, password string) forgeCaller {
-			do := r.h.DoAs(user, password)
-			return func(ctx context.Context, method, path string, in, out any) (int, error) {
-				return doJSON(ctx, do, r.h.URL(), method, path, in, out)
-			}
-		}
+	return adminTokens{call: r.signedIn(admin, pw), path: path}, nil
+}
+
+// signedIn returns a forgeCaller signed in to the forge as user with
+// password.
+func (r *userSync) signedIn(user, password string) forgeCaller {
+	if r.basic != nil {
+		return r.basic(user, password)
 	}
-	return adminTokens{call: call(admin, pw), path: "/api/v1/users/" + name + "/tokens"}, nil
+	do := r.h.DoAs(user, password)
+	return func(ctx context.Context, method, path string, in, out any) (int, error) {
+		return doJSON(ctx, do, r.h.URL(), method, path, in, out)
+	}
 }
 
 // forgeAccount is the part of the forge's user the SDK doesn't read: the

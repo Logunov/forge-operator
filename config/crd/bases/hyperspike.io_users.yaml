@@ -344,6 +344,24 @@ spec:
                       minLength: 1
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
+                    repositories:
+                      description: |-
+                        repositories limits the token to these repositories, each
+                        "owner/name": it can't reach private repositories outside the list,
+                        and can only read public ones. Only Forgejo v15 and later can limit
+                        a token this way:
+                        on Gitea, or older Forgejo, the token isn't created, one created
+                        before is revoked, and the User reports TokenRepositoriesUnsupported.
+                        A limited token can only have the read:issue, write:issue,
+                        read:repository and write:repository scopes. Changing the list
+                        replaces the token.
+                      items:
+                        maxLength: 201
+                        pattern: ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$
+                        type: string
+                      maxItems: 64
+                      type: array
+                      x-kubernetes-list-type: set
                     scopes:
                       description: |-
                         scopes of the token, such as write:repository, read:package or all.
@@ -370,6 +388,12 @@ spec:
                   - name
                   - scopes
                   type: object
+                  x-kubernetes-validations:
+                  - message: a token limited to repositories can only have issue and
+                      repository scopes
+                    rule: '!has(self.repositories) || size(self.repositories) == 0
+                      || self.scopes.all(s, s in [''read:issue'', ''write:issue'',
+                      ''read:repository'', ''write:repository''])'
                 maxItems: 32
                 type: array
                 x-kubernetes-list-map-keys:
@@ -531,6 +555,14 @@ spec:
                       description: name of the token in the forge.
                       maxLength: 63
                       type: string
+                    repositories:
+                      description: repositories the token is limited to, if any.
+                      items:
+                        maxLength: 201
+                        type: string
+                      maxItems: 64
+                      type: array
+                      x-kubernetes-list-type: atomic
                     scopes:
                       description: scopes the token was created with.
                       items:

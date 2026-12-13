@@ -344,7 +344,7 @@ var _ = Describe("Forge settings", func() {
 					platform  = "platform"
 					deployers = "deployers"
 				)
-				isGitea := kind.name == "gitea"
+				isGitea := kind.name == giteaKind
 				pKey := func() types.NamespacedName { return key(platform) }
 				getPlatform := func() *hyperv1.Repo {
 					GinkgoHelper()

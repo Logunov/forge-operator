@@ -49,6 +49,7 @@ _Appears in:_
 | `name` _string_ | name of the token in the forge, unique for the user. |  | MaxLength: 63 <br />MinLength: 1 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Required: \{\} <br /> |
 | `scopes` _string array_ | scopes of the token, such as write:repository, read:package or all.<br />A token's scopes can't be edited, so changing them replaces the<br />token. |  | MaxItems: 32 <br />MinItems: 1 <br />items:MaxLength: 64 <br />items:Pattern: `^(all\|(read\|write):[a-z_]+)$` <br />Required: \{\} <br /> |
 | `secretName` _string_ | secretName is the Secret the token is written to, under the key<br />"token", with the username under "username". The Secret belongs to<br />the User. Defaults to "<user>-<name>-token". Deleting the Secret<br />replaces the token with a new one. |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
+| `repositories` _string array_ | repositories limits the token to these repositories, each<br />"owner/name": it can't reach private repositories outside the list,<br />and can only read public ones. Only Forgejo v15 and later can limit<br />a token this way:<br />on Gitea, or older Forgejo, the token isn't created, one created<br />before is revoked, and the User reports TokenRepositoriesUnsupported.<br />A limited token can only have the read:issue, write:issue,<br />read:repository and write:repository scopes. Changing the list<br />replaces the token. |  | MaxItems: 64 <br />items:MaxLength: 201 <br />items:Pattern: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` <br />Optional: \{\} <br /> |
 
 
 #### AccessTokenStatus
@@ -68,6 +69,7 @@ _Appears in:_
 | `id` _integer_ | id of the token in the forge. |  | Optional: \{\} <br /> |
 | `secretName` _string_ | secretName is the Secret the token was written to. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
 | `scopes` _string array_ | scopes the token was created with. |  | MaxItems: 32 <br />items:MaxLength: 64 <br />Optional: \{\} <br /> |
+| `repositories` _string array_ | repositories the token is limited to, if any. |  | MaxItems: 64 <br />items:MaxLength: 201 <br />Optional: \{\} <br /> |
 
 
 #### ActionsSecret

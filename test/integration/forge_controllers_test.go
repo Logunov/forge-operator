@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -255,7 +256,7 @@ var _ = Describe("Forge controllers", func() {
 					_ = resp.Body.Close()
 					v, _, err := api.ServerVersion()
 					Expect(err).NotTo(HaveOccurred())
-					if kind.name == "gitea" && !strings.HasPrefix(v, "1.") {
+					if kind.name == giteaKind && !strings.HasPrefix(v, "1.") {
 						Expect(acct.Type).To(Equal("Bot"))
 					}
 
@@ -264,6 +265,66 @@ var _ = Describe("Forge controllers", func() {
 					mustReconcile(ctx, users, key(bot))
 					_, _, err = as.GetMyUserInfo()
 					Expect(err).To(HaveOccurred())
+				})
+			})
+
+			Describe("Bot token limited to repositories", func() {
+				const bot = "repo-bot"
+				It("reaches only the named repository on Forgejo, and isn't created on Gitea", func() {
+					for _, repo := range []string{"bot-allowed", "bot-other"} {
+						// Private: Forgejo leaves public repositories outside the
+						// list readable, as they are to anyone.
+						_, _, err := api.CreateRepo(g.CreateRepoOption{Name: repo, AutoInit: true, Private: true})
+						Expect(err).NotTo(HaveOccurred())
+					}
+					Expect(k8sClient.Create(ctx, &hyperv1.User{
+						ObjectMeta: metav1.ObjectMeta{Name: bot, Namespace: ns},
+						Spec: hyperv1.UserSpec{
+							Bot:      true,
+							Email:    bot + "@noreply.example.com",
+							Instance: instance(),
+							Tokens: []hyperv1.AccessToken{{Name: "agent", Scopes: []string{"read:repository"},
+								Repositories: []string{forgeAdmin + "/bot-allowed"}}},
+						},
+					})).To(Succeed())
+					isGitea := kind.name == giteaKind
+					if isGitea {
+						// The missing capability is checked again hourly.
+						res, err := users.Reconcile(ctx, ctrl.Request{NamespacedName: key(bot)})
+						Expect(err).NotTo(HaveOccurred())
+						Expect(res.RequeueAfter).To(Equal(time.Hour))
+					} else {
+						mustReconcile(ctx, users, key(bot))
+					}
+					// The bot is restricted, so it sees both repositories only as
+					// a collaborator: the token's limit is what keeps it from
+					// the second.
+					for _, repo := range []string{"bot-allowed", "bot-other"} {
+						_, err := api.AddCollaborator(forgeAdmin, repo, bot, g.AddCollaboratorOption{})
+						Expect(err).NotTo(HaveOccurred())
+					}
+
+					user := &hyperv1.User{}
+					Expect(k8sClient.Get(ctx, key(bot), user)).To(Succeed())
+					secret := &corev1.Secret{}
+					if isGitea {
+						Expect(meta.FindStatusCondition(user.Status.Conditions, "Ready")).To(
+							HaveField("Reason", "TokenRepositoriesUnsupported"))
+						Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key(bot+"-agent-token"), secret))).To(BeTrue())
+					} else {
+						Expect(meta.IsStatusConditionTrue(user.Status.Conditions, "Ready")).To(BeTrue(), "%v", user.Status.Conditions)
+						Expect(k8sClient.Get(ctx, key(bot+"-agent-token"), secret)).To(Succeed())
+						as, err := g.NewClient(f.URL, g.SetToken(string(secret.Data["token"])))
+						Expect(err).NotTo(HaveOccurred())
+						_, _, err = as.GetRepo(forgeAdmin, "bot-allowed")
+						Expect(err).NotTo(HaveOccurred())
+						_, resp, err := as.GetRepo(forgeAdmin, "bot-other")
+						Expect(err).To(HaveOccurred())
+						Expect(resp.StatusCode).To(BeElementOf(http.StatusNotFound, http.StatusForbidden))
+					}
+
+					Expect(k8sClient.Delete(ctx, user)).To(Succeed())
+					mustReconcile(ctx, users, key(bot))
 				})
 			})
 
