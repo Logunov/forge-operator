@@ -337,6 +337,17 @@ func (r *GiteaReconciler) mirrorStatus(ctx context.Context, gitea *hyperv1.Gitea
 	if old := meta.FindStatusCondition(gitea.Status.Conditions, conditionMigrated); old != nil {
 		meta.SetStatusCondition(&status.Conditions, *old)
 	}
+	// The Gitea is observed at its generation once the Forge is at its own.
+	// Usually the Forge's spec is the Gitea's, so that is when an edit to
+	// the Gitea has taken effect. A Forge managed directly no longer takes
+	// the Gitea's spec: an edit to the Gitea is still observed, and
+	// ignored, which the Migrated condition's ForgeManagedDirectly reason
+	// reports. Holding observedGeneration back instead would leave the
+	// Gitea in progress forever to kstatus and the tools built on it.
+	status.ObservedGeneration = before.Status.ObservedGeneration
+	if forge.Status.ObservedGeneration == forge.Generation {
+		status.ObservedGeneration = gitea.Generation
+	}
 	gitea.Status = *status
 	if c := meta.FindStatusCondition(before.Status.Conditions, conditionMigrated); c == nil || c.Reason != reason {
 		r.Recorder.Eventf(gitea, forge, corev1.EventTypeNormal, reason, "Migrate", "%s", msg)

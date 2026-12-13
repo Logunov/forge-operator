@@ -110,6 +110,25 @@ It does **not** belong in the forge path. The forge is the one destination the o
 
 Gateway access logs record model and tool calls per caller. Joined with the forge audit trail on the bot identity ([audit design](../design/anvil-forgejo-audit.md)), they show the whole chain of agent, model call and push.
 
+## Addendum (11 Dec 2026): SPIFFE is becoming the agent identity layer
+
+The original research left SPIFFE/SPIRE as a gap. A follow-up pass found it has become the identity layer most of the agent stack now shares. Details and sources are in the research notes, [`k8s_agent_sandboxing.md` §5a](../research_notes/Code%20factories%20for%20forge%20operator/k8s_agent_sandboxing.md#5a-spiffespire-across-the-projects-we-track-added-11-dec-2026).
+
+- **Model providers take SPIFFE directly.** The Claude API (WIF GA June 2026) and the OpenAI API and Codex accept SPIRE **JWT-SVIDs**, not X.509-SVIDs, and exchange them for short-lived access tokens ([Claude](https://platform.claude.com/docs/en/manage-claude/wif-providers/spiffe); [OpenAI](https://developers.openai.com/api/docs/guides/workload-identity-federation/spiffe)). "Model A" above therefore no longer requires the gateway to hold a static provider key: it can federate instead.
+- **The gateways consume it.** agentgateway v1.5.0 takes its mTLS identity from the SPIFFE Workload API and exposes `source.spiffeId` to CEL policy ([release](https://github.com/agentgateway/agentgateway/releases/tag/v1.5.0)). ToolHive v0.67.0 adds a `client_credentials` grant bound to a SPIFFE identity, configurable through its CRDs ([#7173](https://github.com/stacklok/toolhive/pull/7173)).
+- **Agent Substrate builds it in.** Agent Substrate is Apache-2.0, reached 1.0 on 5 Nov 2026 and released v1.0.1 on 20 Nov. Every actor gets a 1-hour SPIFFE X.509 certificate. The egress gateway mints per-actor JWTs, with `sub=actor/<atespace>/<name>` and a default issuer of `https://idp.<ns>.svc`. Ingress is allowlisted by SPIFFE ID. Its actor-identity issue (#124) closed in October 2026 without exposing the SPIFFE Workload API to actors ([security.md](https://github.com/agent-substrate/substrate/blob/main/docs/security/security.md); [actor-jwts.md](https://github.com/agent-substrate/substrate/blob/main/docs/guides/actor-jwts.md)).
+- **Some of the stack has nothing.** No SPIFFE support was found in agent-sandbox, kagent, LiteLLM, llm-d, OpenHands, Coder, Gitea or Forgejo. kagenti (IBM/Red Hat; not kagent) uses SPIRE, but its identity stack is off by default.
+- **There are three ways to issue SVIDs, and none is free:**
+  - cert-manager's csi-driver-spiffe issues X.509 SVIDs only. It is the cheapest option, since the operator already uses cert-manager.
+  - SPIRE issues both X.509 and JWT SVIDs. Cilium mutual auth, still beta, is validated only with SPIRE.
+  - Kubernetes Pod Certificates are reportedly GA in 1.37, but core ships no signer.
+- **Nobody carries delegation.** A SPIFFE ID names the runtime, not the person or issue it acts for ([Brennenstuhl](https://www.janbrennenstuhl.eu/agent-substrate-identity/)). forge-operator knows that context from the triggering forge event, which is a place it adds value.
+
+For the plan, this means three things:
+1. [Workload identity](../design/software-factory-workload-identity.md) should treat the ServiceAccount issuer as one OIDC issuer among several. A SPIRE OIDC discovery provider or Agent Substrate's actor-JWT issuer fit Forgejo's Authorized Integrations equally well on paper.
+2. The model gateway should be able to federate rather than hold a key.
+3. No CRD should depend on SPIRE.
+
 ## KV-cache-aware routing makes self-hosted models pay for agents
 
 Coding agents are the best case for prefix caching. Every turn resends a large prefix that barely changes: system prompt, tool definitions, `AGENTS.md`, the file tree and the files read so far. Tasks on the same repo and commit share most of it. For self-hosted models, that only pays off if requests reach the model-server pod that already holds the prefix's KV blocks. The routing layer for this exists and has standardised:
@@ -302,7 +321,10 @@ Several load-bearing claims rest on secondary sources or were flagged by the res
 | Gitea 28 bot accounts restrictable per repo; PAT expiry on either forge | Docs silent |
 | Gitea audit log API (configuration and cleanup cron confirmed in v28.4.0) | API unconfirmed |
 | Forgejo access log identifies the user for API-token requests | Default template has `{{.Identity}}`; token requests not tested |
-| kagent 1.0 API version; Agent Substrate licence | Unconfirmed |
+| kagent 1.0 API version | Unconfirmed (Agent Substrate's licence has since been confirmed as Apache-2.0) |
+| Kubernetes Pod Certificates GA in 1.37 | Secondary blogs only |
+| Forgejo Authorized Integrations accept a SPIRE OIDC or Agent Substrate issuer | Fits on paper; untested |
+| Which CA signs Agent Substrate actor SVIDs; actor SPIFFE ID format | Not found in its docs |
 | OpenHands Forgejo provider works with Gitea | Unconfirmed |
 | Agent CLIs send `x-claude-code-session-id`, `x-session-affinity`, `session-id` | From llm-d's `agent-identity` README, not the agents' own source |
 | llm-d prefix-caching TTFT and throughput gains | Vendor benchmarks on shared-prefix workloads |

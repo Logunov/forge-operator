@@ -303,6 +303,13 @@ spec:
                 description: issuer is the forge's OpenID Connect issuer URL.
                 maxLength: 2048
                 type: string
+              observedGeneration:
+                description: |-
+                  observedGeneration is the metadata.generation the controller last
+                  reconciled; the conditions describe that spec. It is behind
+                  metadata.generation while a spec change hasn't been reconciled yet.
+                format: int64
+                type: integer
               secretName:
                 description: secretName is the Secret the credentials were written
                   to.

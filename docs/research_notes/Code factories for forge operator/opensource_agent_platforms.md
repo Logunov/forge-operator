@@ -98,7 +98,7 @@ Only three projects in scope ship native Gitea/Forgejo forge integration: **Open
 ### Gaps
 - I did not verify kagent's served API version for 1.0 (sources mention `v1alpha1` and `v1alpha2`; the 1.0 CRDs may be `v1`).
 - I did not check whether OpenHands' chart supports a per-conversation Kubernetes sandbox runtime (it references an `agent-sandbox` namespace) versus in-pod execution.
-- The licence of Agent Substrate was not confirmed.
+- ~~The licence of Agent Substrate was not confirmed.~~ Confirmed Apache-2.0 on 11 Dec 2026 ([repo](https://github.com/agent-substrate/substrate)). For its SPIFFE identity model, see `k8s_agent_sandboxing.md` §5a.
 
 ## How do they handle model provider config, secrets and sandboxing?
 

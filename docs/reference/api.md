@@ -254,6 +254,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `sourceID` _integer_ | sourceID is the ID of the login source in Gitea. The source is matched<br />by name (the Auth's name); the ID is recorded for reference. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the state of the login source in Gitea. "Ready" is<br />True once the source exists and matches the spec. "RestartPending" is<br />True while Gitea restarts to load changed provider settings (client<br />ID, client secret, discovery URL or scopes), which it reads only at<br />startup; it's removed once Gitea has restarted. |  | Optional: \{\} <br /> |
 
@@ -568,12 +569,14 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the instance's state. "Ready" is True once Gitea's<br />API answers; DatabaseReady, CacheReady and InstanceReady report the<br />parts it waits for. |  | Optional: \{\} <br /> |
 | `ready` _boolean_ | ready mirrors the Ready condition.<br />It is deprecated in favour of the Ready condition: it is still set,<br />and will be removed in a later release. |  | Required: \{\} <br /> |
 | `backup` _[GiteaBackupStatus](#giteabackupstatus)_ | backup reports the instance's backups. |  | Optional: \{\} <br /> |
 | `image` _string_ | image is the image the forge's pod last ran ready. Changes to<br />spec.image are checked against it. |  | Optional: \{\} <br /> |
 | `version` _string_ | version is the forge release that image is: the one its tag names,<br />or for a tag that doesn't name one release (latest, nightly, 1.27,<br />a pre-release), the one the forge's API reports. |  | Optional: \{\} <br /> |
 | `host` _string_ | host is the external hostname the instance is served at, from<br />spec.gateway.host or spec.ingress.host. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `clientScope` _[NetworkPolicyClientScope](#networkpolicyclientscope)_ | clientScope is the spec.networkPolicy.clientScope in effect when it is<br />unset: Forge for a Forge created with this release or later, Cluster<br />for one that existed before it, so upgrading doesn't cut off its<br />runners. Recorded once; set spec.networkPolicy.clientScope to change<br />it. |  | Enum: [Forge Cluster] <br />Optional: \{\} <br /> |
 
 
 #### ForgeUpgradeSpec
@@ -916,6 +919,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the migration's state. "Ready" is True once the<br />repository exists in the forge, and False, with a reason such as<br />OwnerNotReady or MigrationFailed, until then. "Synced" is True while<br />the repository matches the spec, and False with reason<br />ImmutableFieldChanged when url or mirror changed after the migration. |  | Optional: \{\} <br /> |
 
 
@@ -943,6 +947,25 @@ _Appears in:_
 | `password` _string_ | password to authenticate to remote_url with, or a token. It is stored<br />in the Repo. |  | Optional: \{\} <br /> |
 
 
+#### NetworkPolicyClientScope
+
+_Underlying type:_ _string_
+
+NetworkPolicyClientScope chooses which runner and Woodpecker pods a
+Forge's NetworkPolicies admit.
+
+
+
+_Appears in:_
+- [ForgeStatus](#forgestatus)
+- [NetworkPolicySpec](#networkpolicyspec)
+
+| Field | Description |
+| --- | --- |
+| `Forge` | ClientScopeForge admits only the Forge's own runners and Woodpeckers,<br />from the namespaces of the objects that run them.<br /> |
+| `Cluster` | ClientScopeCluster admits any runner or Woodpecker pod in the<br />cluster, as before the Forge scope existed.<br /> |
+
+
 #### NetworkPolicySpec
 
 
@@ -953,13 +976,14 @@ webhooks. Policies select pods; the cluster's CNI must enforce them.
 
 With them enabled:
   - Gitea's HTTP port accepts the ingress controller or Gateway
-    (ingressFrom), runners (pods labeled hyperspike.io/role: runner, in
-    any namespace), this operator's namespace and clientsFrom.
+    (ingressFrom), this Forge's runners and Woodpeckers (see
+    clientScope), this operator's namespace and clientsFrom.
   - Gitea's SSH port accepts runners and clientsFrom, plus ingressFrom
     with spec.gateway.ssh, or everyone when externalSSH is set (the
     LoadBalancer's clients are outside the cluster).
   - Postgres and Valkey accept Gitea, their own cluster's pods (replication)
-    and the operators that manage them (operatorsFrom).
+    and the operators that manage them (operatorsFrom); Postgres also
+    accepts this Forge's Woodpeckers.
   - With prometheus set, metrics ports accept metricsFrom.
 
 
@@ -971,6 +995,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `enabled` _boolean_ | enabled creates the policies; disabling it deletes them. |  | Required: \{\} <br /> |
 | `ingressFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | ingressFrom selects the ingress controller, or the Gateway<br />implementation's proxies with spec.gateway, which reach Gitea's HTTP<br />port (and its SSH port with spec.gateway.ssh). Defaults by<br />spec.ingress.className: the ingress-nginx namespace for nginx, and<br />namespaces labeled network.openshift.io/policy-group: ingress for<br />openshift-default. Other classes and spec.gateway have no default; set<br />it, or the Ingress or Gateway can't reach Gitea. |  | Optional: \{\} <br /> |
+| `clientScope` _[NetworkPolicyClientScope](#networkpolicyclientscope)_ | clientScope chooses which runner and Woodpecker pods are admitted.<br />Forge admits only pods labeled hyperspike.io/role and with this<br />Forge's hyperspike.io/instance and hyperspike.io/instance-namespace<br />labels, in the namespaces holding Runners or Woodpeckers that work<br />for it. Cluster admits any pod labeled hyperspike.io/role: runner or<br />woodpecker, in any namespace: it keeps Runners with spec.remote or a<br />connection that point at this Forge working without clientsFrom, but<br />also admits every CI job pod in the cluster. Unset, a Forge created<br />with this release or later uses Forge, and one that existed before<br />keeps Cluster, which its runners relied on; status.clientScope<br />reports which. |  | Enum: [Forge Cluster] <br />Optional: \{\} <br /> |
 | `clientsFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | clientsFrom selects other in-cluster clients of Gitea's HTTP and SSH<br />ports, such as CI systems. |  | Optional: \{\} <br /> |
 | `operatorsFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | operatorsFrom selects the operators that manage the database and cache,<br />which connect to the pods they manage. Defaults to the postgres-operator<br />(Zalando) or cnpg-system (CNPG) namespace, and valkey-operator-system. |  | Optional: \{\} <br /> |
 | `metricsFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | metricsFrom selects Prometheus, which scrapes metrics when<br />spec.prometheus is set. Defaults to every namespace, for the metrics<br />ports only. |  | Optional: \{\} <br /> |
@@ -1033,6 +1058,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `applicationID` _integer_ | applicationID is the id of the application in the forge. |  | Optional: \{\} <br /> |
 | `clientID` _string_ | clientID is the application's client ID. |  | MaxLength: 255 <br />Optional: \{\} <br /> |
 | `issuer` _string_ | issuer is the forge's OpenID Connect issuer URL. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
@@ -1140,6 +1166,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `provisioned` _boolean_ | provisioned is true once the org exists in the forge.<br />It is deprecated in favour of the Ready condition: it is still set,<br />and will be removed in a later release. |  | Optional: \{\} <br /> |
 | `teams` _string array_ | teams the operator manages: the ones spec.teams declares, including<br />any that already existed in the forge. A team is deleted once the spec<br />drops it; teams created in the forge are left alone. |  | MaxItems: 256 <br />items:MaxLength: 255 <br />Optional: \{\} <br /> |
 | `webhooks` _[WebhookStatus](#webhookstatus) array_ | webhooks the operator created. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
@@ -1317,6 +1344,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `provisioned` _boolean_ | provisioned is true once the repository exists in the forge.<br />It is deprecated in favour of the Ready condition: it is still set,<br />and will be removed in a later release. |  | Optional: \{\} <br /> |
 | `managed` _[RepoManagedStatus](#repomanagedstatus)_ | managed records the topics, collaborators, branch protections,<br />deploy keys, webhooks, labels and teams the operator created. |  | Optional: \{\} <br /> |
 | `actions` _[ActionsStatus](#actionsstatus)_ | actions records the Actions secrets and variables the operator<br />created. |  | Optional: \{\} <br /> |
@@ -1498,6 +1526,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `tls` _boolean_ | tls is true when the runners connect to their forge over TLS. |  | Optional: \{\} <br /> |
 | `url` _string_ | url the runners connect to their forge at. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
 | `queuedJobs` _integer_ | queuedJobs is, for an Ephemeral Runner, the number of the forge's<br />queued jobs assigned to it: each queued job goes to the Runner with<br />the fewest labels that match it. |  | Optional: \{\} <br /> |
@@ -1724,6 +1753,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `provisioned` _boolean_ | provisioned is true once the user exists in the forge.<br />It is deprecated in favour of the Ready condition: it is still set,<br />and will be removed in a later release. |  | Optional: \{\} <br /> |
 | `actions` _[ActionsStatus](#actionsstatus)_ | actions records the Actions secrets and variables the operator<br />created. |  | Optional: \{\} <br /> |
 | `tokens` _[AccessTokenStatus](#accesstokenstatus) array_ | tokens are the access tokens the operator created. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
@@ -1870,6 +1900,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the agents' state. "Ready" is True once their<br />secret, RBAC and StatefulSet are in place. |  | Optional: \{\} <br /> |
 | `server` _string_ | server is the gRPC address the agents connect to. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
 
@@ -2040,6 +2071,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the server's state. "Ready" is True once its<br />OAuth2 application, database and Deployment are in place and the<br />server is available. With spec.grpc, "GRPCReady" is True once the<br />Ingress is in place, or the Gateways accepted the GRPCRoute, and the<br />certificate, if requested, is issued. |  | Optional: \{\} <br /> |
 | `url` _string_ | url is the server's public URL. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
 | `grpcAddress` _string_ | grpcAddress is the in-cluster host:port agents connect to. |  | MaxLength: 512 <br />Optional: \{\} <br /> |

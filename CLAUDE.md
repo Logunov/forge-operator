@@ -145,6 +145,9 @@ module through `replace` directives, so after changing the root `go.mod` run
   mid-reconcile, and emit events only on transitions. User, Org, Repo,
   MigrateRepo and Runner do the same through `finishStatus`, each reporting
   a `Ready` condition; `status.provisioned` is deprecated but still set.
+  Every kind with conditions also sets `status.observedGeneration` to the
+  generation it reconciled, before the status is compared and written
+  (`TestStatusObservedGeneration` checks the field exists).
 - Controllers watch what they wait on (`instance_watch.go`, owned objects)
   instead of polling with `RequeueAfter`; keep `RequeueAfter` for things
   with no watch, such as Gitea's API answering.
@@ -163,7 +166,10 @@ module through `replace` directives, so after changing the root `go.mod` run
   binaries `CGO_ENABLED=0`; a new default image the operator deploys must
   publish arm64 too.
 - Forgejo is detected from `spec.image` (`isForgejo` in `anvil.go`); anything
-  forge-specific must handle both.
+  forge-specific must handle both. The exception is a controller that holds
+  only an API client for the forge, such as a Runner's: `newForgeInfo`
+  (`forge_capabilities.go`) tells Forgejo by the `+gitea-` suffix of the
+  version the API reports, and decides capabilities from that version.
 - Comments explain why and describe behaviour plainly; keep doc comments on
   CRD fields accurate, since they become the CRD schema description and the
   API reference (`make api-docs`, which CI checks is committed).

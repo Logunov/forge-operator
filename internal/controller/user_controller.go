@@ -69,6 +69,7 @@ func (r *UserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 	before := user.DeepCopy()
 	res, err := r.reconcileUser(ctx, user)
+	user.Status.ObservedGeneration = user.Generation
 	changed := !equality.Semantic.DeepEqual(before.Status, user.Status)
 	return finishStatus(ctx, r.Client, user, before, changed, res, err)
 }

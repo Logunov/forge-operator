@@ -23,7 +23,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,51 +30,6 @@ import (
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 	hyperspikeClient "hyperspike.io/forge-operator/internal/client"
 )
-
-// forgeInfo is which forge a managed Runner's runners register with, and
-// whether it can run ephemeral runners: Gitea from 1.26.2, the oldest the
-// gitea/runner image registers with (1.25 lists queued jobs); Forgejo from
-// 15, which creates ephemeral runners over REST.
-type forgeInfo struct {
-	forgejo   bool
-	version   string
-	ephemeral bool
-}
-
-// detectForge asks the forge for its version. Forgejo reports its own
-// version with the Gitea version it is compatible with appended, as
-// "17.0.2+gitea-1.22.0".
-func detectForge(h *hyperspikeClient.Client) (forgeInfo, error) {
-	v, _, err := h.ServerVersion()
-	if err != nil {
-		return forgeInfo{}, fmt.Errorf("reading the forge's version: %w", err)
-	}
-	f := forgeInfo{forgejo: strings.Contains(v, "+gitea-"), version: v}
-	major, minor, patch := versionParts(v)
-	switch {
-	case f.forgejo:
-		f.ephemeral = major >= 15
-	default:
-		// Gitea numbered its releases 1.x until 1.27, then 28 and on.
-		f.ephemeral = major > 1 || (major == 1 && (minor > 26 || (minor == 26 && patch >= 2)))
-	}
-	return f, nil
-}
-
-// versionParts parses the major, minor and patch numbers of a version such
-// as "v1.27.3", "28.4.0" or "17.0.2+gitea-1.22.0"; unparsable parts are 0.
-func versionParts(v string) (major, minor, patch int) {
-	v = strings.TrimPrefix(v, "v")
-	if i := strings.IndexAny(v, "+-"); i >= 0 {
-		v = v[:i]
-	}
-	parts := strings.Split(v, ".")
-	nums := make([]int, 3)
-	for i := 0; i < len(parts) && i < len(nums); i++ {
-		nums[i], _ = strconv.Atoi(parts[i])
-	}
-	return nums[0], nums[1], nums[2]
-}
 
 // queuedJob is a job waiting for a runner.
 type queuedJob struct {

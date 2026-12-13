@@ -50,10 +50,42 @@ mirrors, migrations and webhooks. They need a CNI that enforces them.
 
 | Port | Accepts |
 |------|---------|
-| Gitea HTTP | `ingressFrom`, runners (pods labelled `hyperspike.io/role: runner`, any namespace), Woodpecker servers (`hyperspike.io/role: woodpecker`, any namespace), the operator's namespace, `clientsFrom` |
+| Gitea HTTP | `ingressFrom`, runners (see below), Woodpecker servers (see below), the operator's namespace, `clientsFrom` |
 | Gitea SSH | runners and `clientsFrom`; plus `ingressFrom` with `gateway.ssh`, or everyone with `externalSSH` |
 | Postgres, Valkey | Gitea, their own cluster's pods, `operatorsFrom`; Postgres also Woodpecker servers |
 | Metrics (with `prometheus`) | `metricsFrom` |
+
+Runners are the runner and job pods of the `Runner`s that register with
+this Gitea, directly or through an `Org`: pods labelled
+`hyperspike.io/role: runner`, `hyperspike.io/instance: <gitea>` and
+`hyperspike.io/instance-namespace: <its namespace>`, in a namespace that
+holds such a `Runner`. Woodpecker servers are admitted the same way, with
+`hyperspike.io/role: woodpecker`, from the namespaces of the `Woodpecker`s
+that build this Gitea. The namespaces follow the `Runner`s and
+`Woodpecker`s as they are created and deleted. With no such `Runner`, no
+runner is admitted, and SSH has no rule unless `clientsFrom`,
+`gateway.ssh` or `externalSSH` gives it one. The namespace is the
+boundary: anyone who can create pods there can set the labels. A `Runner`
+with `remote` or a `connection` pointing at this Gitea isn't one of them;
+admit its namespace with `clientsFrom`.
+
+`clientScope: Cluster` opts out of this, admitting any pod labelled
+`hyperspike.io/role: runner` or `woodpecker`, in any namespace, as
+operators before it did. That keeps remote Runners and pods that haven't
+been relabelled yet working, but also admits every CI job pod in the
+cluster, which runs whatever code its workflow does. `clientScope: Forge`
+is the scoping above.
+
+Left unset, `clientScope` is `Forge` for a Gitea created with this release
+or later, and `Cluster` for one that already existed, so upgrading the
+operator doesn't cut off the runners it admitted before; the Gitea's
+`status.clientScope` says which, and a Warning event
+(`NetworkPolicyClientScope`) on an existing Gitea suggests narrowing it.
+To move an existing Gitea to `Forge`, set it once its runner, job and
+Woodpecker server pods have restarted with the new labels, and admit any
+`Runner` with `remote` or a `connection` through `clientsFrom` first.
+Until those pods have restarted they can't reach Gitea (and Woodpecker
+its database), and jobs running in them fail.
 
 Woodpecker's workflow pods clone over Gitea's HTTP port and aren't
 labelled by the operator; admit their namespace with `clientsFrom`.

@@ -4,7 +4,7 @@ Status: draft · index of the software factory designs · research in the [softw
 
 ## Summary
 
-The [report](../reports/Code%20factories%20for%20forge%20operator.md) (#808) surveyed software factories, the platforms where AI agents rather than people write most branches and pull requests. It concluded that the forge, not the agent product, is where policy is enforced, and it proposed nine extensions to forge-operator, in four phases. This document is the plan that came out of that research, plus a tenth proposal added since. It records the decisions, links to one design per proposal, and lists where the plan now differs from the report.
+The [report](../reports/Code%20factories%20for%20forge%20operator.md) (#808) surveyed software factories, the platforms where AI agents rather than people write most branches and pull requests. It concluded that the forge, not the agent product, is where policy is enforced, and it proposed nine extensions to forge-operator, in four phases. This document is the plan that came out of that research, plus two proposals added since. It records the decisions, links to one design per proposal, and lists where the plan now differs from the report.
 
 forge-operator stays out of the agent runtime. It never ships an agent CLI or a model server. What it does own: identities agents act as, a sandbox they can't reach out of, a trail that names them, and forge settings that hold up under agent load.
 
@@ -22,6 +22,7 @@ forge-operator stays out of the agent runtime. It never ships an agent CLI or a 
 | 8 | Agent-scale defaults on `Forge` | [software-factory-forge-profile.md](software-factory-forge-profile.md) | 3 | Outline |
 | 9 | `AgentRun` on agent-sandbox | [software-factory-agentrun.md](software-factory-agentrun.md) | 4 | Deferred |
 | 10 | `ForgeAgent`, a standing agent | [software-factory-agent.md](software-factory-agent.md) | 2 | Outline |
+| 11 | Review by blast radius | [software-factory-review-tiers.md](software-factory-review-tiers.md) | 3 | Outline |
 
 "Ready for review" means the API and behaviour are decided and the design can be implemented once it is approved. "Outline" means the shape is set, but the details wait until earlier phases land. "Blocked on a spike" means a Phase 0 experiment decides the API.
 
@@ -38,7 +39,12 @@ The report was written before the `Gitea` kind became `Forge` (#810) and before 
 7. **The sandbox is built from gitea-runner's pod templates.** gitea-runner 6.1 merges `kubernetes.pod_template` into every job pod, metadata included. The operator sets the RuntimeClass, the deadline and its own labels there, and the egress policy selects job pods by those labels.
 8. **FQDN allowlists need Cilium and fail closed.** Plain NetworkPolicy can't express host names. On a cluster without Cilium, a Runner that lists FQDNs reports `CiliumRequired` and starts no jobs, rather than running with a policy weaker than the one it declares.
 9. **Agents get a resource of their own.** The report had nothing between a CI workflow and `AgentRun`. [`ForgeAgent`](software-factory-agent.md) describes a standing agent, and takes over from `Repo.spec.agentWorkflows` and `AgentTrigger`.
-10. **A sandboxed job isn't enough.** A bot with write access can push a branch whose workflow runs on an ordinary runner, with the repository's secrets. Both forges' source allows it. On Forgejo, the automatic token of a job in that repository allows much the same. The proposal is that bots work from forks, and that agent jobs run in a repository of their own; a Phase 0 spike checks it. See [keeping the agent in its sandbox](software-factory-agent.md#security-keeping-the-agent-in-its-sandbox).
+10. **A sandboxed job isn't enough.** A bot with write access can push a branch whose workflow runs on an ordinary runner, with the repository's secrets. The automatic token of a job in that repository allows much the same, by default on both forges. Bots therefore work from forks as restricted users, and agent jobs run in a repository of their own. The Phase 0 spike reproduced the escapes and confirmed the fix on Gitea 1.27.3 and Forgejo 17.0.2 ([#857](https://github.com/hyperspike/forge-operator/issues/857)). See [keeping the agent in its sandbox](software-factory-agent.md#security-keeping-the-agent-in-its-sandbox).
+11. **SPIFFE is now an identity agents can use everywhere** (follow-up research, 11 Dec 2026; [report addendum](../reports/Code%20factories%20for%20forge%20operator.md#addendum-11-dec-2026-spiffe-is-becoming-the-agent-identity-layer)). The Claude and OpenAI APIs accept SPIRE JWT-SVIDs, agentgateway and ToolHive consume SVIDs, and Agent Substrate gives every actor one. Neither forge supports SPIFFE natively. Two consequences:
+    - The workload identity spike also tries a SPIRE OIDC issuer.
+    - The model gateway may federate instead of holding provider keys.
+
+    Neither changes a Phase 1 API.
 
 ## Phases
 
@@ -46,9 +52,9 @@ Each phase ships on its own. Each PR follows the usual rules: both forges handle
 
 ### Phase 0: spikes
 
-- **Escaping the sandbox through another runner.** Do this one first, because it can change Phase 1. On Gitea 1.27.3 and Forgejo 17.0.2, with an agent runner and an ordinary runner on the same org, have a bot with write access push a branch that adds a workflow for the ordinary runner, then one that only changes a script that existing CI runs. Record which runner takes the job and which secrets it gets. Then repeat with the bot working from a fork, as a restricted user. From a job in the main repository, also try pushing a branch with the job's automatic token and opening a PR from it as the bot. Last, run the proposed setup end to end: the job in the agent's home repository, started by `workflow_dispatch`. This decides [how agents are contained](software-factory-agent.md#security-keeping-the-agent-in-its-sandbox).
+- **Escaping the sandbox through another runner.** Done ([#857](https://github.com/hyperspike/forge-operator/issues/857), `hack/spikes/sandbox-escape.sh`): option A, a home repository for jobs and a fork for branches, with the bot a restricted user. It also found that the owner's Actions secrets reach the home repository. The plan was: On Gitea 1.27.3 and Forgejo 17.0.2, with an agent runner and an ordinary runner on the same org, have a bot with write access push a branch that adds a workflow for the ordinary runner, then one that only changes a script that existing CI runs. Record which runner takes the job and which secrets it gets. Then repeat with the bot working from a fork, as a restricted user. From a job in the main repository, also try pushing a branch with the job's automatic token and opening a PR from it as the bot. Last, run the proposed setup end to end: the job in the agent's home repository, started by `workflow_dispatch`. This decides [how agents are contained](software-factory-agent.md#security-keeping-the-agent-in-its-sandbox).
 - **gitea-mcp against Forgejo v17**, tool by tool, and arm64 images for gitea-mcp and forgejo-mcp. This decides [MCP](software-factory-mcp.md).
-- **Forgejo Authorized Integrations with the cluster's ServiceAccount issuer**, on minikube and on EKS or GKE. This decides [workload identity](software-factory-workload-identity.md).
+- **Forgejo Authorized Integrations with the cluster's ServiceAccount issuer**, on minikube and on EKS or GKE, then with a SPIRE OIDC issuer. This decides [workload identity](software-factory-workload-identity.md), and whether its API names a ServiceAccount or any issuer and subject.
 - **agentgateway v1.8 in front of a Kubernetes-backend runner on minikube.** Check that job pods get no key and that Cilium allows only the forge and the gateway. Then, on Forgejo, check whether gitea-runner passes Actions OIDC to jobs, and whether agentgateway's access log can name the repository from the job's OIDC token. This checks the [agent runner](software-factory-agent-runners.md) egress design end to end before it's built, and decides how [caller identity](software-factory-agent-runners.md#later-caller-identity-at-the-gateway) works.
 - **The forge's URL from inside a job.** actions/checkout uses the forge's `ROOT_URL`, which is the ingress host whenever the Forge has an ingress. Find out how that traffic leaves the job pod on minikube (hairpin through the load balancer, or in-cluster DNS), because the plain NetworkPolicy fallback depends on it. See the agent runners design.
 
@@ -73,6 +79,7 @@ Done when a workflow on an agent runner, triggered by an issue label, pushes a b
 
 - [Workload identity on Forgejo](software-factory-workload-identity.md), if its spike passed.
 - [Merge queue](software-factory-merge-queue.md): gitea-mq first, a controller only if it falls short.
+- [Review by blast radius](software-factory-review-tiers.md): a triage bot approves low-risk PRs and routes high-risk ones to a named owner, so the queue only waits on review that matters.
 - [`Forge.spec.profile: Agents`](software-factory-forge-profile.md), backed by a load test.
 - Model gateway routing headers and cache metrics, in the [agent runners](software-factory-agent-runners.md#later-routing-for-self-hosted-models) design.
 
@@ -84,6 +91,6 @@ Done when a workflow on an agent runner, triggered by an issue label, pushes a b
 
 - **Forge capabilities, not versions, in controllers.** Phase 1 adds a small capability set, built from the version the forge reports and from `isForgejo`: bot type, repo-limited tokens, admin token API, audit, Actions OIDC. Controllers check the capability, and when it's missing they report a condition instead of failing. It generalises the version check in `runner_queue.go`.
 - **Fail closed.** When a forge or cluster can't enforce what the spec asks for (a repo-limited token on Gitea, FQDNs without Cilium, a RuntimeClass that doesn't exist), the controller reports why and doesn't create the object. It never creates something broader in its place.
-- **Reference, don't bundle.** agentgateway, LiteLLM, llm-d, kagent and agent-sandbox are used through references and CRD detection, as CNPG, Valkey and Prometheus are now. The operator never deploys them.
+- **Reference, don't bundle.** agentgateway, LiteLLM, llm-d, kagent, agent-sandbox and SPIRE are used through references and CRD detection, as CNPG, Valkey and Prometheus are now. The operator never deploys them.
 - **No proprietary binaries in images.** Agent CLIs come from the user's runner image.
 - **Small specs.** No embedded PodTemplateSpec anywhere: ToolHive cut its `MCPServer` CRD from about 9,500 lines to 651 by removing one.

@@ -77,6 +77,12 @@ type OrgSpec struct {
 
 // OrgStatus is the observed state of an Org.
 type OrgStatus struct {
+	// observedGeneration is the metadata.generation the controller last
+	// reconciled; the conditions describe that spec. It is behind
+	// metadata.generation while a spec change hasn't been reconciled yet.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
 	// provisioned is true once the org exists in the forge.
 	// It is deprecated in favour of the Ready condition: it is still set,
 	// and will be removed in a later release.

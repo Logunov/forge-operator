@@ -32,6 +32,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/rand"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -147,8 +148,8 @@ func runnerKey(runner *hyperv1.Runner) string {
 }
 
 // ephemeralPodLabels select an Ephemeral Runner's pods.
-func ephemeralPodLabels(runner *hyperv1.Runner) map[string]string {
-	l := maps.Clone(runnerPodLabels(runner))
+func ephemeralPodLabels(runner *hyperv1.Runner, forge types.NamespacedName) map[string]string {
+	l := runnerPodLabels(runner, forge)
 	l[runnerModeLabel] = runnerModeValue
 	return l
 }
@@ -322,7 +323,7 @@ func (r *RunnerReconciler) upsertEphemeralObjects(ctx context.Context, runner *h
 	if err := r.upsertRunnerJobRBAC(ctx, runner); err != nil {
 		return err
 	}
-	if err := r.upsertRunnerConfig(ctx, runner, f.forgejo); err != nil {
+	if err := r.upsertRunnerConfig(ctx, runner, m.forge, f.forgejo); err != nil {
 		return fmt.Errorf("config ConfigMap: %w", err)
 	}
 	sts := &appsv1.StatefulSet{}
@@ -719,11 +720,11 @@ func forgetRunnerMetrics(runner *hyperv1.Runner) {
 // the StatefulSet's, and no restarts, so the pod ends with its job.
 func ephemeralTemplate(runner *hyperv1.Runner, t runnerTarget, forgejo bool) (*corev1.PodTemplateSpec, error) {
 	tmpl := runnerStatefulSet(runner, t).Spec.Template
-	if err := applyRunnerConfig(runner, &tmpl, forgejo); err != nil {
+	if err := applyRunnerConfig(runner, &tmpl, t.forge, forgejo); err != nil {
 		return nil, err
 	}
 	applyRunnerCA(t, &tmpl)
-	tmpl.Labels = ephemeralPodLabels(runner)
+	tmpl.Labels = ephemeralPodLabels(runner, t.forge)
 	tmpl.Spec.RestartPolicy = corev1.RestartPolicyNever
 	tmpl.Spec.Volumes = append(tmpl.Spec.Volumes, corev1.Volume{
 		Name: dataVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
