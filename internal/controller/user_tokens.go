@@ -20,9 +20,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	g "code.gitea.io/sdk/gitea"
 	corev1 "k8s.io/api/core/v1"
@@ -157,6 +159,10 @@ func (r *userSync) syncTokens(ctx context.Context, user *hyperv1.User) error {
 	var errs []error
 	var unsupported []string
 	dup := duplicateTokenSecrets(user)
+	other := map[string]bool{}
+	for _, t := range user.Spec.Tokens {
+		other[t.Name] = true
+	}
 	for i := range user.Spec.Tokens {
 		t := &user.Spec.Tokens[i]
 		if name := tokenSecretName(user, t); dup[name] {
@@ -167,12 +173,12 @@ func (r *userSync) syncTokens(ctx context.Context, user *hyperv1.User) error {
 			// A broader token than the spec allows would fail open, so one
 			// created before repositories were added goes.
 			unsupported = append(unsupported, t.Name)
-			if err := r.dropToken(ctx, h, user, t, existing); err != nil {
+			if err := r.dropToken(ctx, h, user, t, existing, other); err != nil {
 				errs = append(errs, fmt.Errorf("access token %s: %w", t.Name, err))
 			}
 			continue
 		}
-		if err := r.syncToken(ctx, h, user, t, existing); err != nil {
+		if err := r.syncToken(ctx, h, user, t, existing, other); err != nil {
 			errs = append(errs, fmt.Errorf("access token %s: %w", user.Spec.Tokens[i].Name, err))
 		}
 	}
@@ -180,7 +186,7 @@ func (r *userSync) syncTokens(ctx context.Context, user *hyperv1.User) error {
 		if slices.ContainsFunc(user.Spec.Tokens, func(t hyperv1.AccessToken) bool { return t.Name == st.Name }) {
 			return false
 		}
-		if err := r.revokeToken(ctx, h, user, st, existing); err != nil {
+		if err := r.revokeToken(ctx, h, user, st, existing, other); err != nil {
 			errs = append(errs, fmt.Errorf("access token %s: %w", st.Name, err))
 			return false
 		}
@@ -213,16 +219,13 @@ func (r *userSync) repoLimitedTokens(user *hyperv1.User) (bool, error) {
 // dropToken revokes a spec token the forge can't create as asked, with its
 // Secret, and forgets it.
 func (r *userSync) dropToken(ctx context.Context, h tokenAPI, user *hyperv1.User, t *hyperv1.AccessToken,
-	existing map[string]*g.AccessToken) error {
+	existing map[string]*g.AccessToken, other map[string]bool) error {
 	st := hyperv1.AccessTokenStatus{Name: t.Name, SecretName: tokenSecretName(user, t)}
 	i := slices.IndexFunc(user.Status.Tokens, func(s hyperv1.AccessTokenStatus) bool { return s.Name == t.Name })
 	if i >= 0 {
 		st = user.Status.Tokens[i]
 	}
-	// Whatever token has the name is the one the operator made, as
-	// syncToken also assumes when it replaces one.
-	st.ID = 0
-	if err := r.revokeToken(ctx, h, user, st, existing); err != nil {
+	if err := r.revokeToken(ctx, h, user, st, existing, other); err != nil {
 		return err
 	}
 	if st.SecretName != tokenSecretName(user, t) {
@@ -230,15 +233,16 @@ func (r *userSync) dropToken(ctx context.Context, h tokenAPI, user *hyperv1.User
 			return err
 		}
 	}
-	delete(existing, t.Name)
 	if i >= 0 {
 		user.Status.Tokens = slices.Delete(user.Status.Tokens, i, i+1)
 	}
 	return nil
 }
 
+// syncToken creates spec token t, or keeps the one its Secret holds, as
+// planToken decides, and records it in the status.
 func (r *userSync) syncToken(ctx context.Context, h tokenAPI, user *hyperv1.User, t *hyperv1.AccessToken,
-	existing map[string]*g.AccessToken) error {
+	existing map[string]*g.AccessToken, other map[string]bool) error {
 	secretName := tokenSecretName(user, t)
 	i := slices.IndexFunc(user.Status.Tokens, func(st hyperv1.AccessTokenStatus) bool { return st.Name == t.Name })
 	var st *hyperv1.AccessTokenStatus
@@ -249,54 +253,49 @@ func (r *userSync) syncToken(ctx context.Context, h tokenAPI, user *hyperv1.User
 	if err != nil {
 		return err
 	}
-	forge := existing[t.Name]
-	if held.ok && forge != nil {
-		// The Secret records the token it holds, so it is trusted over a
-		// status that may not have caught up with the last write.
-		if held.id == forge.ID && sameSet(held.scopes, t.Scopes) && sameSet(held.repos, t.Repositories) {
-			entry := tokenStatus(t, forge.ID, secretName)
-			if st == nil {
-				user.Status.Tokens = append(user.Status.Tokens, entry)
-				return nil
-			}
-			if st.SecretName != "" && st.SecretName != secretName {
-				if err := r.deleteTokenSecret(ctx, user, st.SecretName); err != nil {
-					return err
-				}
-			}
-			*st = entry
-			return nil
-		}
-		// A Secret written before the annotations existed.
-		if held.id == 0 && st != nil && forge.ID == st.ID && len(t.Repositories) == 0 &&
-			st.SecretName == secretName && sameSet(st.Scopes, t.Scopes) {
-			return nil
-		}
+	// A Secret written before the annotations existed holds the token the
+	// status records.
+	if held.ok && held.id == 0 && st != nil && st.SecretName == secretName && len(t.Repositories) == 0 {
+		held.id, held.scopes = st.ID, st.Scopes
 	}
 
-	if forge != nil {
-		if err := h.remove(ctx, forge.ID); err != nil {
-			return fmt.Errorf("deleting the old token: %w", err)
+	now := r.clock()
+	plan := planToken(now, t, tokenFamily(existing, t.Name, other), held)
+	r.wakeAt(plan.wake)
+	if err := removeTokens(ctx, h, existing, plan.revoke); err != nil {
+		return fmt.Errorf("deleting an old token: %w", err)
+	}
+
+	var entry hyperv1.AccessTokenStatus
+	if plan.keep != nil {
+		entry = tokenStatus(t, plan.keep.ID, secretName, plan.keepCreated)
+		if entry.CreatedAt == nil && st != nil && st.ID == plan.keep.ID {
+			entry.CreatedAt = st.CreatedAt
 		}
-		delete(existing, t.Name)
+	} else {
+		created, err := h.create(ctx, plan.create, t.Scopes, t.Repositories)
+		if err != nil {
+			return fmt.Errorf("creating: %w", err)
+		}
+		if err := r.writeTokenSecret(ctx, user, secretName, created, t); err != nil {
+			// The token can't be shown again; don't leave it behind. The
+			// one the Secret holds stays current.
+			_ = h.remove(ctx, created.ID)
+			return fmt.Errorf("writing secret %s: %w", secretName, err)
+		}
+		log.FromContext(ctx).Info("created access token", "user", user.Name, "token", plan.create, "secret", secretName)
+		existing[plan.create] = created
+		if err := removeTokens(ctx, h, existing, plan.retire); err != nil {
+			return fmt.Errorf("deleting the replaced token: %w", err)
+		}
+		entry = tokenStatus(t, created.ID, secretName, now)
 	}
-	created, err := h.create(ctx, t.Name, t.Scopes, t.Repositories)
-	if err != nil {
-		return fmt.Errorf("creating: %w", err)
-	}
-	if err := r.writeTokenSecret(ctx, user, secretName, created, t); err != nil {
-		// The token can't be shown again; don't leave it behind.
-		_ = h.remove(ctx, created.ID)
-		return fmt.Errorf("writing secret %s: %w", secretName, err)
-	}
-	log.FromContext(ctx).Info("created access token", "user", user.Name, "token", t.Name, "secret", secretName)
 
 	if st != nil && st.SecretName != "" && st.SecretName != secretName {
 		if err := r.deleteTokenSecret(ctx, user, st.SecretName); err != nil {
 			return err
 		}
 	}
-	entry := tokenStatus(t, created.ID, secretName)
 	if st != nil {
 		*st = entry
 	} else {
@@ -305,11 +304,46 @@ func (r *userSync) syncToken(ctx context.Context, h tokenAPI, user *hyperv1.User
 	return nil
 }
 
-// tokenStatus is the status of spec token t, created as id and written to
-// secretName.
-func tokenStatus(t *hyperv1.AccessToken, id int64, secretName string) hyperv1.AccessTokenStatus {
-	return hyperv1.AccessTokenStatus{Name: t.Name, ID: id, SecretName: secretName,
+// removeTokens deletes the forge's tokens ids, and forgets them in
+// existing.
+func removeTokens(ctx context.Context, h tokenAPI, existing map[string]*g.AccessToken, ids []int64) error {
+	for _, id := range ids {
+		if err := h.remove(ctx, id); err != nil {
+			return err
+		}
+		maps.DeleteFunc(existing, func(_ string, tok *g.AccessToken) bool { return tok.ID == id })
+	}
+	return nil
+}
+
+// clock is the time now, for rotation.
+func (r *userSync) clock() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// wakeAt asks for the User to be synced again at at, for a token to be
+// rotated or a replaced one revoked; zero asks for nothing.
+func (r *userSync) wakeAt(at time.Time) {
+	if !at.IsZero() && (r.wake.IsZero() || at.Before(r.wake)) {
+		r.wake = at
+	}
+}
+
+// tokenStatus is the status of spec token t, created as id at created (zero
+// when not known) and written to secretName.
+func tokenStatus(t *hyperv1.AccessToken, id int64, secretName string, created time.Time) hyperv1.AccessTokenStatus {
+	st := hyperv1.AccessTokenStatus{Name: t.Name, ID: id, SecretName: secretName,
 		Scopes: slices.Clone(t.Scopes), Repositories: slices.Clone(t.Repositories)}
+	if !created.IsZero() {
+		st.CreatedAt = &metav1.Time{Time: created.Truncate(time.Second)}
+		if t.RotateAfterHours != nil {
+			st.RotatesAt = &metav1.Time{Time: st.CreatedAt.Add(time.Duration(*t.RotateAfterHours) * time.Hour)}
+		}
+	}
+	return st
 }
 
 func (r *UserReconciler) writeTokenSecret(ctx context.Context, user *hyperv1.User, name string,
@@ -350,13 +384,18 @@ func (r *UserReconciler) deleteTokenSecret(ctx context.Context, user *hyperv1.Us
 	return client.IgnoreNotFound(r.Delete(ctx, secret))
 }
 
-// revokeToken deletes a token the operator created, and its Secret.
+// revokeToken deletes every token the operator created for spec token
+// st.Name, rotated ones included, and its Secret. other are the spec's
+// token names, whose tokens aren't st's.
 func (r *userSync) revokeToken(ctx context.Context, h tokenAPI, user *hyperv1.User, st hyperv1.AccessTokenStatus,
-	existing map[string]*g.AccessToken) error {
-	if t, ok := existing[st.Name]; ok && (st.ID == 0 || t.ID == st.ID) {
-		if err := h.remove(ctx, t.ID); err != nil {
-			return fmt.Errorf("deleting: %w", err)
-		}
+	existing map[string]*g.AccessToken, other map[string]bool) error {
+	family := tokenFamily(existing, st.Name, other)
+	ids := make([]int64, 0, len(family))
+	for _, tok := range family {
+		ids = append(ids, tok.ID)
+	}
+	if err := removeTokens(ctx, h, existing, ids); err != nil {
+		return fmt.Errorf("deleting: %w", err)
 	}
 	return r.deleteTokenSecret(ctx, user, st.SecretName)
 }
@@ -378,7 +417,7 @@ func (r *userSync) revokeTokens(ctx context.Context, user *hyperv1.User) error {
 	}
 	var errs []error
 	for _, st := range user.Status.Tokens {
-		if err := r.revokeToken(ctx, h, user, st, existing); err != nil {
+		if err := r.revokeToken(ctx, h, user, st, existing, nil); err != nil {
 			errs = append(errs, fmt.Errorf("access token %s: %w", st.Name, err))
 		}
 	}

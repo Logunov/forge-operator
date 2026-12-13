@@ -328,6 +328,70 @@ var _ = Describe("Forge controllers", func() {
 				})
 			})
 
+			Describe("Bot token rotation", func() {
+				const bot = "rotating-bot"
+				It("keeps the old token for the grace period after rotating, then revokes it", func() {
+					clock := time.Now()
+					users.Now = func() time.Time { return clock }
+					DeferCleanup(func() { users.Now = nil })
+					Expect(k8sClient.Create(ctx, &hyperv1.User{
+						ObjectMeta: metav1.ObjectMeta{Name: bot, Namespace: ns},
+						Spec: hyperv1.UserSpec{
+							Bot:      true,
+							Email:    bot + "@noreply.example.com",
+							Instance: instance(),
+							Tokens: []hyperv1.AccessToken{{Name: "agent", Scopes: []string{"read:user"},
+								RotateAfterHours: new(int32(1)), GracePeriodMinutes: new(int32(30))}},
+						},
+					})).To(Succeed())
+					// sync reconciles once; a rotating token always asks to be
+					// synced again.
+					sync := func() {
+						GinkgoHelper()
+						res, err := users.Reconcile(ctx, ctrl.Request{NamespacedName: key(bot)})
+						Expect(err).NotTo(HaveOccurred())
+						Expect(res.RequeueAfter).To(BeNumerically(">", 0))
+					}
+					token := func() string {
+						GinkgoHelper()
+						secret := &corev1.Secret{}
+						Expect(k8sClient.Get(ctx, key(bot+"-agent-token"), secret)).To(Succeed())
+						return string(secret.Data["token"])
+					}
+					works := func(tok string) error {
+						// No version check, which would itself fail with a
+						// revoked token.
+						as, err := g.NewClient(f.URL, g.SetToken(tok), g.SetGiteaVersion(""))
+						Expect(err).NotTo(HaveOccurred())
+						_, _, err = as.GetMyUserInfo()
+						return err
+					}
+
+					sync()
+					first := token()
+					Expect(works(first)).To(Succeed())
+
+					clock = clock.Add(time.Hour)
+					sync()
+					second := token()
+					Expect(second).NotTo(Equal(first))
+					Expect(works(first)).To(Succeed(), "the old token works during the grace period")
+					Expect(works(second)).To(Succeed())
+
+					clock = clock.Add(30 * time.Minute)
+					sync()
+					Expect(token()).To(Equal(second))
+					Expect(works(first)).NotTo(Succeed(), "the old token is revoked after the grace period")
+					Expect(works(second)).To(Succeed())
+
+					user := &hyperv1.User{}
+					Expect(k8sClient.Get(ctx, key(bot), user)).To(Succeed())
+					Expect(k8sClient.Delete(ctx, user)).To(Succeed())
+					mustReconcile(ctx, users, key(bot))
+					Expect(works(second)).NotTo(Succeed())
+				})
+			})
+
 			Describe("Org", func() {
 				It("creates the org and its team with members", func() {
 					Expect(k8sClient.Create(ctx, &hyperv1.Org{

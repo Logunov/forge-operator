@@ -49,7 +49,6 @@ var _ = Describe("User bots", func() {
 		userTokens   = "/api/v1/users/" + name + "/tokens"
 		adminToks    = "/api/v1/admin/users/" + name + "/tokens"
 	)
-	const botToken = "agent"
 	// emailField is the account's email in the forge's JSON.
 	const emailField = "email"
 	email := name + "@noreply.example.com"
@@ -344,7 +343,7 @@ var _ = Describe("User bots", func() {
 			// syncTokens records it without an error, so the User isn't
 			// retried on a backoff.
 			u := bot()
-			u.Spec.Tokens = []hyperspikeiov1.AccessToken{{Name: botToken, Scopes: []string{"write:repository"}}}
+			u.Spec.Tokens = []hyperspikeiov1.AccessToken{{Name: botToken, Scopes: []string{writeRepository}}}
 			s := syncFor(f, gitea127, nil)
 			Expect(s.syncTokens(ctx, u)).To(Succeed())
 			Expect(s.missing).To(MatchError(ContainSubstring("through a connection")))
@@ -370,7 +369,7 @@ var _ = Describe("User bots", func() {
 		It("watches the admin Secret of a Forge the operator deploys only for a bot with tokens", func() {
 			u := bot()
 			Expect(botAdminSecretRefs(u)).To(BeEmpty())
-			u.Spec.Tokens = []hyperspikeiov1.AccessToken{{Name: botToken, Scopes: []string{"write:repository"}}}
+			u.Spec.Tokens = []hyperspikeiov1.AccessToken{{Name: botToken, Scopes: []string{writeRepository}}}
 			Expect(botAdminSecretRefs(u)).To(ConsistOf(DEFAULT + "/bot-forge-admin"))
 			u.Spec.Instance.Namespace = forgesNamespace
 			Expect(botAdminSecretRefs(u)).To(ConsistOf("forges/bot-forge-admin"))

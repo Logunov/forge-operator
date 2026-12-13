@@ -337,6 +337,20 @@ spec:
                   description: AccessToken is a forge access token for a user, written
                     to a Secret.
                   properties:
+                    gracePeriodMinutes:
+                      description: |-
+                        gracePeriodMinutes is how long a replaced token stays valid, so that
+                        jobs and pods holding it can finish: set it longer than the longest
+                        job that uses the token. It applies when the token is rotated or its
+                        scopes or repositories change, but not when its Secret is deleted,
+                        which revokes the token at once. Defaults to 60 with
+                        rotateAfterHours; without either, a replaced token is revoked at
+                        once. Like rotateAfterHours, it gives the token's name in the forge
+                        a time suffix.
+                      format: int32
+                      maximum: 10080
+                      minimum: 0
+                      type: integer
                     name:
                       description: name of the token in the forge, unique for the
                         user.
@@ -362,6 +376,17 @@ spec:
                       maxItems: 64
                       type: array
                       x-kubernetes-list-type: set
+                    rotateAfterHours:
+                      description: |-
+                        rotateAfterHours replaces the token with a new one once it is this
+                        old. The Secret is updated in place, and the old token stays valid
+                        for gracePeriodMinutes more. The token's name in the forge gets the
+                        Unix time it was created as a suffix, such as agent-1796572800.
+                        Unset never rotates.
+                      format: int32
+                      maximum: 8760
+                      minimum: 1
+                      type: integer
                     scopes:
                       description: |-
                         scopes of the token, such as write:repository, read:package or all.
@@ -389,6 +414,9 @@ spec:
                   - scopes
                   type: object
                   x-kubernetes-validations:
+                  - message: gracePeriodMinutes must be shorter than rotateAfterHours
+                    rule: '!has(self.rotateAfterHours) || !has(self.gracePeriodMinutes)
+                      || self.gracePeriodMinutes < self.rotateAfterHours * 60'
                   - message: a token limited to repositories can only have issue and
                       repository scopes
                     rule: '!has(self.repositories) || size(self.repositories) == 0
@@ -547,6 +575,12 @@ spec:
                 items:
                   description: AccessTokenStatus is an access token the operator created.
                   properties:
+                    createdAt:
+                      description: |-
+                        createdAt is when the token in the Secret was created, where the
+                        operator knows it.
+                      format: date-time
+                      type: string
                     id:
                       description: id of the token in the forge.
                       format: int64
@@ -563,6 +597,12 @@ spec:
                       maxItems: 64
                       type: array
                       x-kubernetes-list-type: atomic
+                    rotatesAt:
+                      description: |-
+                        rotatesAt is when the token will next be replaced, for tokens with
+                        rotateAfterHours.
+                      format: date-time
+                      type: string
                     scopes:
                       description: scopes the token was created with.
                       items:
