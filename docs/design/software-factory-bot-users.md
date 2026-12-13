@@ -68,7 +68,7 @@ These facts come from reading the forges' source, at Gitea v1.27.3 (the operator
 - **Changing how non-bot users get tokens.** Admin-minted tokens would also lift the `sourceId` rule for people's accounts. That change affects existing users, so it is tracked separately in #824.
 - **Gitea deploy tokens.** They give git access without API access or the bot's identity, which is not what an agent needs. A `Repo.spec.deployTokens` field could come later for git-only consumers.
 - **Secretless tokens.** Pods authenticating with a projected ServiceAccount token is [workload identity](software-factory-workload-identity.md), Phase 3.
-- **Bots on a forge reached through `instance.connection` on Gitea.** The operator holds only an admin token for those, and Gitea needs the admin's password to mint another user's token. Such a User reports `AdminPasswordRequired`. A Phase 0 spike looks for a way around this; see the open questions.
+- **Bots on a forge reached through `instance.connection` on Gitea.** The operator holds only an admin token for those, and Gitea needs the admin's password to mint another user's token. Such a User reports `AdminPasswordRequired`. The Phase 0 spike settled on an optional admin password Secret on the connection; see the open questions.
 
 ## API
 
@@ -242,5 +242,15 @@ Steps 2 to 4 each regenerate the CRDs, the chart and `docs/reference/api.md`.
 
 ## Open questions
 
-- **Bots on unmanaged Gitea (Phase 0 spike).** Find a way to mint a bot's tokens on a Gitea the operator reaches only through `instance.connection` with an admin token. Candidates: an optional admin password Secret on `GiteaConnection`, reverse-proxy auth (`reqBasicOrRevProxyAuth` accepts it when `ENABLE_REVERSE_PROXY_AUTHENTICATION_API` is on), or a Gitea version that adds an admin token API. Until then, such a User reports `AdminPasswordRequired`.
+- **Bots on unmanaged Gitea (settled by the Phase 0 spike, [#857](https://github.com/hyperspike/forge-operator/issues/857)): an optional admin password Secret on `GiteaConnection`.** On 2026-12-13, against Gitea 1.27.3 and 28.4.0 (sqlite, rootless):
+
+  | Way to mint a token for `botty` | 1.27.3 | 28.4.0 |
+  |---|---|---|
+  | Admin token, `POST /users/botty/tokens`, with or without `Sudo: botty` | 401 "auth required" | 401 |
+  | Admin token, `POST /admin/users/botty/tokens` | 404, no such route | 404 |
+  | Admin basic auth with `Sudo: botty`, `POST /users/botty/tokens` | 201 | 201, also once `botty` is `type: Bot` |
+  | Admin token sets the bot's password, the bot mints over basic auth | 201 | 201 for a user. A `Bot` can't have a password set (400 "a bot account cannot have a password or authentication source"). Going Bot → User → set password → mint → Bot works, and the token outlives the conversion back. |
+  | Reverse-proxy auth (`ENABLE_REVERSE_PROXY_AUTHENTICATION_API`), `X-WEBAUTH-USER: botty` | not tried | 403 for a `Bot`. The same header as `root` creates users, so anyone who can reach Gitea past the proxy is the admin. |
+
+  Only the admin's password works on both releases without weakening the bot or the forge. `GiteaConnection` gets an optional `adminPasswordSecretRef`. When it's set, a bot's tokens are minted over basic auth as the admin that `GET /user` names with the connection's token. When it isn't, the User reports `AdminPasswordRequired`, as now. A Secret the reconciler reads is watched, as `secret_refs.go` does for the others. The password route is rejected: it gives the bot a usable password, and on Gitea 28 it turns the bot into a user while each token is minted, every rotation. Reverse-proxy auth is rejected because it needs the forge's config changed, and it trusts a header that anything reaching Gitea can send.
 - **Gitea 28 bot and basic auth (settled by the Phase 0 spike, [#857](https://github.com/hyperspike/forge-operator/issues/857)).** On Gitea 28.4.0, an account converted to `type: Bot` through `PATCH /admin/users/{name}` keeps its password hash, but Gitea refuses that password everywhere. Basic auth on the API answers 401, including for `POST /users/{name}/tokens` as the bot, and web sign-in fails with "Username or password is incorrect". The same password worked over basic auth before the conversion. Tokens the admin mints, signed in with its own password, work. A bot's password can't be used even by someone who knows it, so anvil doesn't need to clear the hash on Gitea 28.
