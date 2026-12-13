@@ -178,6 +178,12 @@ type WoodpeckerIngress struct {
 
 // WoodpeckerStatus is the observed state of a Woodpecker server.
 type WoodpeckerStatus struct {
+	// observedGeneration is the metadata.generation the controller last
+	// reconciled; the conditions describe that spec. It is behind
+	// metadata.generation while a spec change hasn't been reconciled yet.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
 	// conditions report the server's state. "Ready" is True once its
 	// OAuth2 application, database and Deployment are in place and the
 	// server is available. With spec.grpc, "GRPCReady" is True once the
@@ -375,6 +381,12 @@ type WoodpeckerPipelines struct {
 
 // WoodpeckerAgentStatus is the observed state of Woodpecker agents.
 type WoodpeckerAgentStatus struct {
+	// observedGeneration is the metadata.generation the controller last
+	// reconciled; the conditions describe that spec. It is behind
+	// metadata.generation while a spec change hasn't been reconciled yet.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
 	// conditions report the agents' state. "Ready" is True once their
 	// secret, RBAC and StatefulSet are in place.
 	// +listType=map

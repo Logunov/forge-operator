@@ -1638,6 +1638,23 @@ spec:
                   networkPolicy creates NetworkPolicies that only let expected clients
                   reach Gitea, its database and its cache.
                 properties:
+                  clientScope:
+                    description: |-
+                      clientScope chooses which runner and Woodpecker pods are admitted.
+                      Forge admits only pods labeled hyperspike.io/role and with this
+                      Forge's hyperspike.io/instance and hyperspike.io/instance-namespace
+                      labels, in the namespaces holding Runners or Woodpeckers that work
+                      for it. Cluster admits any pod labeled hyperspike.io/role: runner or
+                      woodpecker, in any namespace: it keeps Runners with spec.remote or a
+                      connection that point at this Forge working without clientsFrom, but
+                      also admits every CI job pod in the cluster. Unset, a Forge created
+                      with this release or later uses Forge, and one that existed before
+                      keeps Cluster, which its runners relied on; status.clientScope
+                      reports which.
+                    enum:
+                    - Forge
+                    - Cluster
+                    type: string
                   clientsFrom:
                     description: |-
                       clientsFrom selects other in-cluster clients of Gitea's HTTP and SSH
@@ -3101,6 +3118,17 @@ spec:
                     format: date-time
                     type: string
                 type: object
+              clientScope:
+                description: |-
+                  clientScope is the spec.networkPolicy.clientScope in effect when it is
+                  unset: Forge for a Forge created with this release or later, Cluster
+                  for one that existed before it, so upgrading doesn't cut off its
+                  runners. Recorded once; set spec.networkPolicy.clientScope to change
+                  it.
+                enum:
+                - Forge
+                - Cluster
+                type: string
               conditions:
                 description: |-
                   conditions report the instance's state. "Ready" is True once Gitea's
@@ -3175,6 +3203,13 @@ spec:
                   image is the image the forge's pod last ran ready. Changes to
                   spec.image are checked against it.
                 type: string
+              observedGeneration:
+                description: |-
+                  observedGeneration is the metadata.generation the controller last
+                  reconciled; the conditions describe that spec. It is behind
+                  metadata.generation while a spec change hasn't been reconciled yet.
+                format: int64
+                type: integer
               ready:
                 description: |-
                   ready mirrors the Ready condition.

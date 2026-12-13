@@ -278,6 +278,8 @@ var _ = Describe("Woodpecker", func() {
 			}
 		}
 		Expect(tmpl.Labels).To(HaveKeyWithValue(roleLabel, roleWoodpecker))
+		Expect(tmpl.Labels).To(HaveKeyWithValue(instanceLabel, Not(BeEmpty())))
+		Expect(tmpl.Labels).To(HaveKeyWithValue(instanceNamespaceLabel, Not(BeEmpty())))
 		Expect(*tmpl.Spec.Containers[0].SecurityContext.ReadOnlyRootFilesystem).To(BeTrue())
 	})
 

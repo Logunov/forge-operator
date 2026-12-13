@@ -169,6 +169,7 @@ var _ = Describe("Gitea migration to Forge", func() {
 		f := getForge(key)
 		f.Status.Ready = true
 		f.Status.Host = "legacy.example.com"
+		f.Status.ObservedGeneration = f.Generation
 		meta.SetStatusCondition(&f.Status.Conditions, metav1.Condition{
 			Type: conditionReady, Status: metav1.ConditionTrue, Reason: "Running", ObservedGeneration: f.Generation,
 		})
@@ -181,6 +182,7 @@ var _ = Describe("Gitea migration to Forge", func() {
 		ready := meta.FindStatusCondition(got.Status.Conditions, conditionReady)
 		Expect(ready).NotTo(BeNil())
 		Expect(ready.ObservedGeneration).To(Equal(got.Generation))
+		Expect(got.Status.ObservedGeneration).To(Equal(got.Generation))
 		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, conditionMigrated)).To(BeTrue())
 	})
 

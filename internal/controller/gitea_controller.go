@@ -51,6 +51,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	hclient "hyperspike.io/forge-operator/internal/client"
 
@@ -227,9 +228,11 @@ func (r *ForgeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if migrating {
 		markReady(&gitea, false, reasonMigrating,
 			fmt.Sprintf("waiting for the objects of Gitea %s to move to this Forge", gitea.Name))
+		gitea.Status.ObservedGeneration = gitea.Generation
 		return ctrl.Result{}, r.writeGiteaStatus(ctx, &gitea, before)
 	}
 	res, err := r.reconcileGitea(ctx, &gitea)
+	gitea.Status.ObservedGeneration = gitea.Generation
 	if serr := r.writeGiteaStatus(ctx, &gitea, before); serr != nil {
 		if err != nil {
 			logger.Error(serr, "failed to write Gitea status")
@@ -248,6 +251,8 @@ func (r *ForgeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 //nolint:unparam,gocyclo
 func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.Forge) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
+	// First, while a new Forge's status is still empty.
+	r.resolveClientScope(gitea)
 	r.markForgeVersion(gitea)
 	// Before anything is built from spec.image, which a held upgrade
 	// replaces with the image the pod runs.
@@ -255,6 +260,12 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		return ctrl.Result{}, err
 	}
 	gitea.Status.Host = statusHost(gitea)
+	// The policies depend only on the spec and the Forge's clients, so
+	// they go first: a new Runner's namespace is admitted even while a
+	// later step, such as object storage, keeps failing or requeueing.
+	if err := r.upsertNetworkPolicies(ctx, gitea); err != nil {
+		return ctrl.Result{}, err
+	}
 	if r.missingDependency(gitea) {
 		// Without the CRD there's nothing to watch; look again later.
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
@@ -481,9 +492,6 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		return ctrl.Result{}, err
 	}
 	if err := r.upsertGateway(ctx, gitea); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.upsertNetworkPolicies(ctx, gitea); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -2682,7 +2690,18 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		WithOptions(controller.Options{MaxConcurrentReconciles: 3}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
-		Owns(&corev1.ServiceAccount{})
+		Owns(&corev1.ServiceAccount{}).
+		// A Runner's or Woodpecker's namespace joins its Forge's
+		// NetworkPolicies; an Org decides the Forge of those that name it.
+		// Only creates, deletes and spec changes move a client between
+		// Forges: Runners rewrite their status as job pods come and go,
+		// and each of those mustn't reconcile the whole Forge.
+		Watches(&hyperv1.Runner{}, forgeClientHandler(mgr.GetClient(), runnerForge),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&hyperv1.Woodpecker{}, forgeClientHandler(mgr.GetClient(), woodpeckerForgeKey),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&hyperv1.Org{}, forgeClientHandler(mgr.GetClient(), orgForgeKey),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}))
 	if zalandoEnabled {
 		b = b.Owns(&zalandov1.Postgresql{})
 	}

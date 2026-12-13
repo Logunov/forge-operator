@@ -651,6 +651,13 @@ spec:
                   operator created for Woodpecker, which it deletes with it.
                 format: int64
                 type: integer
+              observedGeneration:
+                description: |-
+                  observedGeneration is the metadata.generation the controller last
+                  reconciled; the conditions describe that spec. It is behind
+                  metadata.generation while a spec change hasn't been reconciled yet.
+                format: int64
+                type: integer
               url:
                 description: url is the server's public URL.
                 maxLength: 2048

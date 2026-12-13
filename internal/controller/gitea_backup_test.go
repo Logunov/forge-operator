@@ -163,7 +163,7 @@ var _ = Describe("Gitea backups", func() {
 			Spec: hyperv1.BackupSpec{Instance: hyperv1.InstanceType{Name: name}},
 		}
 		if scheduled {
-			b.Labels[backupScheduledLabel] = "true"
+			b.Labels[backupScheduledLabel] = labelTrue
 		}
 		Expect(k8sClient.Create(ctx, b)).To(Succeed())
 		b.Status.Phase = phase

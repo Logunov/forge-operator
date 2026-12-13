@@ -9,7 +9,20 @@ kubectl get forge gitea -o jsonpath='{range .status.conditions[*]}{.type}={.stat
 
 Each condition carries `observedGeneration`: if it's lower than the
 resource's `metadata.generation`, the controller hasn't caught up with your
-last edit yet.
+last edit yet. The status reports the same for the resource as a whole in
+`status.observedGeneration`, the generation the controller last reconciled;
+`kubectl wait`, kstatus, Argo CD and Flux read it to tell whether the
+conditions describe the current spec:
+
+```sh
+kubectl wait forge/gitea --for=jsonpath='{.status.observedGeneration}'="$(kubectl get forge gitea -o jsonpath='{.metadata.generation}')"
+kubectl wait forge/gitea --for=condition=Ready
+```
+
+A deprecated `Gitea` reports its `Forge`'s status, observed at the `Gitea`'s
+generation once the `Forge` has caught up with its own. When the `Forge` is
+managed directly (`Migrated` reason `ForgeManagedDirectly`), edits to the `Gitea`
+are observed but not applied: change the `Forge` instead.
 
 ## Forge
 

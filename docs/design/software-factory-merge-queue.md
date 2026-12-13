@@ -23,3 +23,7 @@ Decide whether to go further by running it against the [agent-scale load test](s
 
 - gitea-mq fails the load test, or can't express something users need, such as batching or required-status sets.
 - Phase 1 bots exist, so the queue acts as its own bot and its merges are attributed to it.
+
+## Review tiers
+
+The queue merges what the forge says is mergeable, and decides nothing about review. [Review by blast radius](software-factory-review-tiers.md) decides which PRs a person must approve. Low-risk PRs reach the queue with the triage bot's approval alone.

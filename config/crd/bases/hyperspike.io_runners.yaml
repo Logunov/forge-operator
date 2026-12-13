@@ -690,6 +690,13 @@ spec:
                   pods starting or waiting for a job.
                 format: int32
                 type: integer
+              observedGeneration:
+                description: |-
+                  observedGeneration is the metadata.generation the controller last
+                  reconciled; the conditions describe that spec. It is behind
+                  metadata.generation while a spec change hasn't been reconciled yet.
+                format: int64
+                type: integer
               provisioned:
                 description: |-
                   provisioned is true once the runner StatefulSet has been created.
