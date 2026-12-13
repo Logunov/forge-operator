@@ -143,8 +143,8 @@ repositories it names:
   `read:repository` and `write:repository` scopes, as Forgejo requires.
 - It can't reach private repositories outside the list, or any
   repository of a private or limited org or user. It keeps read access
-  to every other public repository, and on Forgejo read access is
-  enough to open issues and comment on them. Keep the repositories a
+  to every other public repository, and with `write:issue` read access
+  is enough to open issues and comment on them. Keep the repositories a
   bot mustn't post to private, or in a private or limited org.
 - Changing the list replaces the token.
 - Gitea, and Forgejo before 15, can't limit a token this way. There the
