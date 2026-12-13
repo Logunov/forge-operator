@@ -434,6 +434,9 @@ spec:
     maxDurationMinutes: 60
     egress:
       modelGateway: {name: agentgateway, namespace: ai, port: 8080}
+      fqdns:                       # needs Cilium
+      - {host: proxy.golang.org}
+      - {host: "*.npmjs.org", ports: [443]}
       cidrs: [203.0.113.0/24]
 ```
 
@@ -452,8 +455,8 @@ Each job pod then gets:
   any proxy that adds the provider's credentials) holds the model keys, so
   job pods never see one. Map the URL to the variable your agent reads,
   such as `ANTHROPIC_BASE_URL`, in the workflow.
-- **Default-deny egress.** The NetworkPolicy `<runner>-jobs` lets job pods
-  reach only:
+- **Default-deny egress.** The policy `<runner>-jobs` lets job pods reach
+  only:
 
   | Destination | Ports |
   |---|---|
@@ -463,9 +466,32 @@ Each job pod then gets:
   | The model gateway's pods | the Service port's target port |
   | The `Runner`'s own pods, for the cache server | `config.cache.port`, pinned to 8088 unless set |
   | `egress.cidrs` | all |
+  | On Cilium, the forge's external host by name, and `egress.fqdns` | 443, or each entry's `ports` |
 
   Everything else, the Kubernetes API and the internet included, is
   denied.
+
+On a cluster that serves Cilium's `CiliumNetworkPolicy`, the policy is
+one of those; elsewhere it is a NetworkPolicy. Cilium adds two things a
+NetworkPolicy can't do:
+
+- **Host names.** `egress.fqdns` and the forge's external host are allowed
+  by name, so a Runner whose forge the operator doesn't deploy (`remote`
+  or a `connection`) works too, by the host in its URL.
+- **DNS filtering.** Cluster DNS answers job pods only for names under the
+  cluster domain (the `Forge`'s `clusterDomain`, or `cluster.local`), the
+  forge's host and `egress.fqdns`. Cilium's DNS proxy refuses any other
+  query, so a job can't send data out by looking up names under a domain
+  someone else runs.
+
+`host` takes Cilium's `matchName`, or `matchPattern` when it has a `*`:
+check how your Cilium version matches a `*` against several labels before
+relying on `*.example.com` for `a.b.example.com`.
+
+The operator checks for Cilium on every reconcile, so installing it later
+moves `Runner`s onto a `CiliumNetworkPolicy` without a restart. It
+restores a changed `CiliumNetworkPolicy` only if Cilium was there when it
+started.
 
 Jobs reach the forge at its `ROOT_URL`, the `Forge`'s external host. The
 policy allows the ingress controller's pods (the `Forge`'s
@@ -486,7 +512,7 @@ one starts none, and `Ready` is False with one of these reasons:
 
 | Reason | When |
 |---|---|
-| `CiliumRequired` | `egress.fqdns` is set, the runners register with a forge the operator doesn't deploy (`remote` or a `connection`), or the `Forge` is behind a Gateway without `networkPolicy.ingressFrom`. A NetworkPolicy can't allow a host name. |
+| `CiliumRequired` | Without Cilium: `egress.fqdns` is set, the runners register with a forge the operator doesn't deploy (`remote` or a `connection`), or the `Forge` is behind a Gateway without `networkPolicy.ingressFrom`. A NetworkPolicy can't allow a host name. |
 | `RuntimeClassNotFound` | `runtimeClassName` names a RuntimeClass that doesn't exist. |
 | `ModelGatewayNotFound` | The gateway Service doesn't exist, has no port `port` or no selector, or is in a namespace the operator doesn't watch. |
 | `ModelGatewayInRunnerNamespace` | The gateway is in the `Runner`'s namespace, where the runners' ServiceAccount can exec into its pods and read its keys. |

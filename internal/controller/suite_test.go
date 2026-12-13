@@ -82,6 +82,8 @@ var _ = BeforeSuite(func() {
 			filepath.Join(moduleDir("github.com/cloudnative-pg/cloudnative-pg"), "config", "crd", "bases", "postgresql.cnpg.io_databaseroles.yaml"),
 			// The Cluster a Gitea with spec.postgres.provider cnpg runs on.
 			filepath.Join(moduleDir("github.com/cloudnative-pg/cloudnative-pg"), "config", "crd", "bases", "postgresql.cnpg.io_clusters.yaml"),
+			// Cilium's policy, which agent Runners write on Cilium.
+			filepath.Join("testdata", "crds"),
 		},
 		ErrorIfCRDPathMissing: true,
 	}

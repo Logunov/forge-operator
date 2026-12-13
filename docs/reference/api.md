@@ -500,7 +500,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `host` _string_ | host is a host name, such as proxy.golang.org, or a pattern with "*"<br />wildcards, such as "*.npmjs.org". "*" matches any characters valid<br />in a DNS name, dots included. |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: `^[-A-Za-z0-9.*]+$` <br />Required: \{\} <br /> |
+| `host` _string_ | host is a host name, such as proxy.golang.org, or a pattern with "*"<br />wildcards, such as "*.npmjs.org", which Cilium's matchPattern<br />matches. |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: `^[-A-Za-z0-9.*]+$` <br />Required: \{\} <br /> |
 | `ports` _integer array_ | ports allowed to the host. Defaults to 443. |  | MaxItems: 8 <br />items:Maximum: 65535 <br />items:Minimum: 1 <br />Optional: \{\} <br /> |
 
 
@@ -1429,7 +1429,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `modelGateway` _[ServicePortRef](#serviceportref)_ | modelGateway is the Service that proxies model requests and holds<br />the model provider's keys, such as agentgateway or LiteLLM. Job pods<br />may connect to it, and get its URL as MODEL_GATEWAY_URL; they never<br />see a key. It must be in another namespace than the Runner's, whose<br />pods the runner can exec into. |  | Optional: \{\} <br /> |
-| `fqdns` _[EgressFQDN](#egressfqdn) array_ | fqdns are hosts outside the cluster that job pods may connect to,<br />such as package mirrors. They need Cilium: without it, the Runner<br />stops with CiliumRequired rather than allow more or less than listed. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
+| `fqdns` _[EgressFQDN](#egressfqdn) array_ | fqdns are hosts outside the cluster that job pods may connect to,<br />such as package mirrors, and the only names outside the cluster's,<br />besides the forge's, that cluster DNS answers for them. They need<br />Cilium: without it, the Runner stops with CiliumRequired rather than<br />allow more or less than listed. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `cidrs` _string array_ | cidrs are address ranges job pods may connect to, on any port, for<br />hosts with fixed addresses. |  | MaxItems: 64 <br />items:MaxLength: 43 <br />items:XValidation: \{isCIDR(self) must be a CIDR    <nil>\} <br />Optional: \{\} <br /> |
 
 

@@ -59,6 +59,9 @@ type RunnerReconciler struct {
 	// Runners to, the operator's RunnerWebhookServer; empty disables
 	// webhooks, and Runners only poll.
 	WebhookURL string
+	// cilium, when set, replaces asking the RESTMapper whether Cilium's
+	// policies are served, for tests.
+	cilium *bool
 }
 
 // +kubebuilder:rbac:groups=hyperspike.io,resources=runners,verbs=get;list;watch;create;update;patch;delete
@@ -110,7 +113,7 @@ func (r *RunnerReconciler) reconcileRunner(ctx context.Context, runner *hyperv1.
 	runner.Status.URL = t.url
 	// An agent Runner's job egress policy is in place before its config or
 	// any of its pods.
-	if blocked, err := r.syncAgentPolicy(ctx, runner, m.h.Instance); err != nil || blocked != nil {
+	if blocked, err := r.syncAgentPolicy(ctx, runner, m.h.Instance, t.url); err != nil || blocked != nil {
 		if err != nil {
 			markReadyCondition(runner, &runner.Status.Conditions, err, "", "", "")
 			return ctrl.Result{}, err
@@ -150,7 +153,7 @@ func (r *RunnerReconciler) reconcileRemoteRunner(ctx context.Context, runner *hy
 	}
 	runner.Status.TLS = strings.HasPrefix(t.url, "https://")
 	runner.Status.URL = t.url
-	if blocked, err := r.syncAgentPolicy(ctx, runner, nil); err != nil || blocked != nil {
+	if blocked, err := r.syncAgentPolicy(ctx, runner, nil, t.url); err != nil || blocked != nil {
 		if err != nil {
 			markReadyCondition(runner, &runner.Status.Conditions, err, "", "", "")
 			return ctrl.Result{}, err
@@ -780,6 +783,12 @@ func (r *RunnerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			runnerGatewayField, func(o client.Object) string { return client.ObjectKeyFromObject(o).String() }))).
 		Watches(&nodev1.RuntimeClass{}, handler.EnqueueRequestsFromMapFunc(runnersReferencing(mgr.GetClient(),
 			runnerRuntimeClassField, client.Object.GetName)))
+	// An agent Runner's CiliumNetworkPolicy is restored on drift when Cilium
+	// was installed before the operator started; one installed later is
+	// used from the next reconcile.
+	if kindServed(mgr.GetRESTMapper(), ciliumNetworkPolicyGVK) {
+		b = b.Owns(newCiliumNetworkPolicy("", ""))
+	}
 	indexer := mgr.GetFieldIndexer()
 	if err := indexer.IndexField(context.Background(), &hyperv1.Runner{}, runnerGatewayField, runnerGatewayRefs); err != nil {
 		return err
