@@ -15,7 +15,7 @@ require (
 	code.forgejo.org/forgejo/actions-proto v0.8.0 // indirect
 	code.forgejo.org/forgejo/go-rpmutils v1.0.0 // indirect
 	code.forgejo.org/forgejo/levelqueue v1.1.0 // indirect
-	code.forgejo.org/forgejo/runner/v13 v13.2.0 // indirect
+	code.forgejo.org/forgejo/runner/v13 v13.3.0 // indirect
 	code.forgejo.org/go-chi/binding v1.0.1 // indirect
 	code.forgejo.org/go-chi/cache v1.0.1 // indirect
 	code.forgejo.org/go-chi/session v1.1.0 // indirect
@@ -114,7 +114,7 @@ require (
 	github.com/google/flatbuffers v25.12.19+incompatible // indirect
 	github.com/google/gnostic-models v0.7.1 // indirect
 	github.com/google/go-tpm v0.9.8 // indirect
-	github.com/google/pprof v0.0.0-20261118010117-084b33a85f63 // indirect
+	github.com/google/pprof v0.0.0-20261207092506-5fc685c84086 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/css v1.0.1 // indirect
 	github.com/gorilla/mux v1.8.1 // indirect

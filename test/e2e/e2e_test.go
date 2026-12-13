@@ -43,7 +43,7 @@ const (
 
 // forgejoImage is the Forgejo the suite runs, the one ../../gitea.yaml uses
 // unless E2E_FORGEJO_IMAGE overrides it.
-const forgejoImage = "codeberg.org/forgejo/forgejo:17.0.2"
+const forgejoImage = "codeberg.org/forgejo/forgejo:17.0.3"
 
 // slimForge is the smallest useful Forge: the forge pod (forge and anvil),
 // Zalando Postgres and the operator, three pods and four containers. No
