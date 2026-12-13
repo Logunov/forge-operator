@@ -65,6 +65,8 @@ const (
 	// on. gitea-runner picks a random one by default, which a policy can't
 	// name.
 	agentCachePort = 8088
+	// schemeHTTP is the scheme of a URL without TLS.
+	schemeHTTP = "http"
 	// modelGatewayEnv is the variable job pods find the model gateway's URL
 	// in.
 	modelGatewayEnv = "MODEL_GATEWAY_URL"
@@ -136,7 +138,7 @@ func modelGatewayURL(runner *hyperv1.Runner) string {
 	gw := runner.Spec.Agent.Egress.ModelGateway
 	scheme := gw.Scheme
 	if scheme == "" {
-		scheme = "http"
+		scheme = schemeHTTP
 	}
 	return fmt.Sprintf("%s://%s.%s.svc:%d", scheme, key.Name, key.Namespace, gw.Port)
 }
@@ -175,54 +177,35 @@ func agentJobTimeoutMinutes(runner *hyperv1.Runner) int32 {
 	return limit
 }
 
-// agentEgressPeers are what an agent Runner's job pods may connect to, as
-// NetworkPolicy egress rules, or why a NetworkPolicy can't express them.
-// forge is the Forge the runners register with, nil for any other.
-func agentEgressRules(runner *hyperv1.Runner, forge *hyperv1.Forge, gateway *corev1.Service) (
-	[]netv1.NetworkPolicyEgressRule, *agentBlocked) {
-	egress := runner.Spec.Agent.Egress
-	if len(egress.FQDNs) > 0 {
-		return nil, &agentBlocked{reasonCiliumRequired,
-			"agent.egress.fqdns needs Cilium, which can allow host names; a NetworkPolicy can't"}
-	}
-	if forge == nil {
-		return nil, &agentBlocked{reasonCiliumRequired,
-			"the runners register with a forge the operator doesn't deploy, which a NetworkPolicy can only " +
-				"allow by host name; that needs Cilium"}
-	}
-
-	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
-	dns := intstr.FromInt32(dnsPort)
-	rules := []netv1.NetworkPolicyEgressRule{
-		{
-			To: []netv1.NetworkPolicyPeer{{
-				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceNameLabel: dnsNamespace}},
-				PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{dnsPodLabel: dnsPodValue}},
-			}},
-			Ports: []netv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
-		},
-		{
+// agentPeerRules are the destinations an agent Runner's job pods may reach
+// that a NetworkPolicy can select, besides cluster DNS: the forge's pods,
+// the ingress controller in front of it, the model gateway's pods, the
+// runner pods' cache server and the CIDRs. forge is the Forge the runners
+// register with, nil for any other. unselectable reports a Forge behind a
+// Gateway whose proxies nothing selects.
+func agentPeerRules(runner *hyperv1.Runner, forge *hyperv1.Forge, gateway *corev1.Service) (
+	rules []netv1.NetworkPolicyEgressRule, unselectable bool) {
+	tcp := corev1.ProtocolTCP
+	if forge != nil {
+		rules = append(rules, netv1.NetworkPolicyEgressRule{
 			To: []netv1.NetworkPolicyPeer{{
 				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceNameLabel: forge.Namespace}},
 				PodSelector:       new(giteaPodSelector(forge)),
 			}},
 			Ports: append(namedPort("http"), namedPort("ssh")...),
-		},
-	}
-
-	// Jobs reach the forge at its ROOT_URL, the external host, which the
-	// cluster routes to the ingress controller's pods.
-	if forge.Spec.NetworkPolicy == nil {
-		forge = forge.DeepCopy()
-		forge.Spec.NetworkPolicy = &hyperv1.NetworkPolicySpec{}
-	}
-	switch peers, ok := ingressPeers(forge); {
-	case forge.Spec.Gateway != nil && !ok:
-		return nil, &agentBlocked{reasonCiliumRequired, fmt.Sprintf(
-			"jobs reach forge %s through its Gateway, whose proxies a NetworkPolicy can't select: set "+
-				"spec.networkPolicy.ingressFrom on the Forge, or use Cilium to allow its host name", forge.Name)}
-	case ok && (forge.Spec.Ingress.Host != "" || forge.Spec.Gateway != nil):
-		rules = append(rules, netv1.NetworkPolicyEgressRule{To: peers})
+		})
+		// Jobs reach the forge at its ROOT_URL, the external host, which
+		// the cluster routes to the ingress controller's pods.
+		if forge.Spec.NetworkPolicy == nil {
+			forge = forge.DeepCopy()
+			forge.Spec.NetworkPolicy = &hyperv1.NetworkPolicySpec{}
+		}
+		switch peers, ok := ingressPeers(forge); {
+		case forge.Spec.Gateway != nil && !ok:
+			unselectable = true
+		case ok && (forge.Spec.Ingress.Host != "" || forge.Spec.Gateway != nil):
+			rules = append(rules, netv1.NetworkPolicyEgressRule{To: peers})
+		}
 	}
 
 	if gateway != nil {
@@ -254,14 +237,44 @@ func agentEgressRules(runner *hyperv1.Runner, forge *hyperv1.Forge, gateway *cor
 		})
 	}
 
-	if len(egress.CIDRs) > 0 {
-		peers := make([]netv1.NetworkPolicyPeer, 0, len(egress.CIDRs))
-		for _, c := range egress.CIDRs {
+	if cidrs := runner.Spec.Agent.Egress.CIDRs; len(cidrs) > 0 {
+		peers := make([]netv1.NetworkPolicyPeer, 0, len(cidrs))
+		for _, c := range cidrs {
 			peers = append(peers, netv1.NetworkPolicyPeer{IPBlock: &netv1.IPBlock{CIDR: c}})
 		}
 		rules = append(rules, netv1.NetworkPolicyEgressRule{To: peers})
 	}
-	return rules, nil
+	return rules, unselectable
+}
+
+// agentEgressRules are an agent Runner's job pods' egress as NetworkPolicy
+// rules, or why a NetworkPolicy can't express it: host names need Cilium.
+func agentEgressRules(runner *hyperv1.Runner, forge *hyperv1.Forge, gateway *corev1.Service) (
+	[]netv1.NetworkPolicyEgressRule, *agentBlocked) {
+	if len(runner.Spec.Agent.Egress.FQDNs) > 0 {
+		return nil, &agentBlocked{reasonCiliumRequired,
+			"agent.egress.fqdns needs Cilium, which can allow host names; a NetworkPolicy can't"}
+	}
+	if forge == nil {
+		return nil, &agentBlocked{reasonCiliumRequired,
+			"the runners register with a forge the operator doesn't deploy, which a NetworkPolicy can only " +
+				"allow by host name; that needs Cilium"}
+	}
+	peers, unselectable := agentPeerRules(runner, forge, gateway)
+	if unselectable {
+		return nil, &agentBlocked{reasonCiliumRequired, fmt.Sprintf(
+			"jobs reach forge %s through its Gateway, whose proxies a NetworkPolicy can't select: set "+
+				"spec.networkPolicy.ingressFrom on the Forge, or use Cilium to allow its host name", forge.Name)}
+	}
+	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
+	dns := intstr.FromInt32(dnsPort)
+	return append([]netv1.NetworkPolicyEgressRule{{
+		To: []netv1.NetworkPolicyPeer{{
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceNameLabel: dnsNamespace}},
+			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{dnsPodLabel: dnsPodValue}},
+		}},
+		Ports: []netv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
+	}}, peers...), nil
 }
 
 // agentJobsPolicy is the egress NetworkPolicy of an agent Runner's job pods.
@@ -326,25 +339,57 @@ func (r *RunnerReconciler) checkAgent(ctx context.Context, runner *hyperv1.Runne
 // syncAgentPolicy writes the egress policy of an agent Runner's job pods,
 // or removes it from a Runner without agent. It runs before the runner
 // config with the agent's pod template is written and before any runner
-// pod is started, so no job pod runs without its policy. A non-nil
-// agentBlocked means the policy couldn't be set up, and the Runner must run
-// no runner pods.
-func (r *RunnerReconciler) syncAgentPolicy(ctx context.Context, runner *hyperv1.Runner, forge *hyperv1.Forge) (
-	*agentBlocked, error) {
+// pod is started, so no job pod runs without its policy. On Cilium the
+// policy is a CiliumNetworkPolicy, which can allow host names and filter
+// DNS; elsewhere a NetworkPolicy. forge is the Forge the runners register
+// with, nil for any other, which runnerURL then names. A non-nil
+// agentBlocked means the policy couldn't be set up, and the Runner must
+// run no runner pods.
+func (r *RunnerReconciler) syncAgentPolicy(ctx context.Context, runner *hyperv1.Runner, forge *hyperv1.Forge,
+	runnerURL string) (*agentBlocked, error) {
+	name := runnerJobsPolicyName(runner)
+	np := &netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: runner.Namespace}}
+	cilium := r.ciliumServed()
+	pruneCilium := func() error {
+		if !cilium {
+			return nil
+		}
+		return r.pruneRunnerObject(ctx, runner, newCiliumNetworkPolicy(name, runner.Namespace))
+	}
 	if runner.Spec.Agent == nil {
-		return nil, r.pruneRunnerObject(ctx, runner, &netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
-			Name: runnerJobsPolicyName(runner), Namespace: runner.Namespace}})
+		if err := r.pruneRunnerObject(ctx, runner, np); err != nil {
+			return nil, err
+		}
+		return nil, pruneCilium()
 	}
 	gateway, blocked, err := r.checkAgent(ctx, runner)
 	if err != nil || blocked != nil {
 		return blocked, err
 	}
+
+	if cilium {
+		rules, _ := agentPeerRules(runner, forge, gateway)
+		want := agentCiliumPolicy(runner, rules, agentForgeHosts(forge, runnerURL), agentClusterDomain(forge))
+		cnp := newCiliumNetworkPolicy(name, runner.Namespace)
+		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, cnp, func() error {
+			if cnp.GetResourceVersion() != "" && !metav1.IsControlledBy(cnp, runner) {
+				return fmt.Errorf("CiliumNetworkPolicy %s exists and doesn't belong to the Runner", name)
+			}
+			cnp.SetLabels(labels(runner.Name))
+			cnp.Object["spec"] = want.Object["spec"]
+			return controllerutil.SetControllerReference(runner, cnp, r.Scheme)
+		}); err != nil {
+			return nil, fmt.Errorf("job egress CiliumNetworkPolicy: %w", err)
+		}
+		// Only now that the Cilium policy is in place.
+		return nil, r.pruneRunnerObject(ctx, runner, np)
+	}
+
 	rules, blocked := agentEgressRules(runner, forge, gateway)
 	if blocked != nil {
 		return blocked, nil
 	}
 	want := agentJobsPolicy(runner, rules)
-	np := &netv1.NetworkPolicy{ObjectMeta: want.ObjectMeta}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, np, func() error {
 		if !np.CreationTimestamp.IsZero() && !metav1.IsControlledBy(np, runner) {
 			return fmt.Errorf("NetworkPolicy %s exists and doesn't belong to the Runner", np.Name)
@@ -355,7 +400,15 @@ func (r *RunnerReconciler) syncAgentPolicy(ctx context.Context, runner *hyperv1.
 	}); err != nil {
 		return nil, fmt.Errorf("job egress NetworkPolicy: %w", err)
 	}
-	return nil, nil
+	return nil, pruneCilium()
+}
+
+// ciliumServed reports whether the cluster serves CiliumNetworkPolicies.
+func (r *RunnerReconciler) ciliumServed() bool {
+	if r.cilium != nil {
+		return *r.cilium
+	}
+	return kindServed(r.RESTMapper(), ciliumNetworkPolicyGVK)
 }
 
 // holdAgentRunner stops a Persistent agent Runner's runner pods, whose

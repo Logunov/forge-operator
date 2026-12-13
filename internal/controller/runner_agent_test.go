@@ -75,8 +75,11 @@ var _ = Describe("Agent runners", func() {
 	forge := func() *hyperspikeiov1.Forge {
 		return &hyperspikeiov1.Forge{ObjectMeta: metav1.ObjectMeta{Name: forgeKey.Name, Namespace: forgeKey.Namespace}}
 	}
+	// reconciler writes NetworkPolicies, though envtest serves a stand-in
+	// for Cilium's CRD.
 	reconciler := func() *RunnerReconciler {
-		return &RunnerReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: events.NewFakeRecorder(100)}
+		return &RunnerReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: events.NewFakeRecorder(100),
+			cilium: new(false)}
 	}
 
 	Describe("validation", func() {
@@ -104,7 +107,7 @@ var _ = Describe("Agent runners", func() {
 			spec := agentSpec(hyperspikeiov1.RunnerAgent{Egress: hyperspikeiov1.RunnerAgentEgress{CIDRs: []string{"10.0.0.1"}}})
 			Expect(k8sClient.Create(ctx, runner(spec))).To(MatchError(ContainSubstring("must be a CIDR")))
 			spec = agentSpec(hyperspikeiov1.RunnerAgent{Egress: hyperspikeiov1.RunnerAgentEgress{
-				FQDNs: []hyperspikeiov1.EgressFQDN{{Host: "proxy.golang.org"}}}})
+				FQDNs: []hyperspikeiov1.EgressFQDN{{Host: goProxy}}}})
 			Expect(k8sClient.Create(ctx, runner(spec))).To(Succeed())
 			cleanup(ctx, runner(spec))
 			spec.Agent.Egress.FQDNs[0].Host = "proxy golang org"
@@ -196,7 +199,7 @@ var _ = Describe("Agent runners", func() {
 				Expect(blocked.message).To(ContainSubstring(want))
 			},
 			Entry("host names", hyperspikeiov1.RunnerAgentEgress{
-				FQDNs: []hyperspikeiov1.EgressFQDN{{Host: "proxy.golang.org"}}}, forge, "fqdns"),
+				FQDNs: []hyperspikeiov1.EgressFQDN{{Host: goProxy}}}, forge, "fqdns"),
 			Entry("a forge the operator doesn't deploy", hyperspikeiov1.RunnerAgentEgress{}, nil, "doesn't deploy"),
 			Entry("a forge behind a Gateway", hyperspikeiov1.RunnerAgentEgress{}, func() *hyperspikeiov1.Forge {
 				f := forge()
@@ -229,7 +232,7 @@ var _ = Describe("Agent runners", func() {
 		DescribeTable("isn't written while what the spec names is missing",
 			func(agent hyperspikeiov1.RunnerAgent, want string) {
 				r := create(agent)
-				blocked, err := reconciler().syncAgentPolicy(ctx, r, forge())
+				blocked, err := reconciler().syncAgentPolicy(ctx, r, forge(), "")
 				Expect(err).NotTo(HaveOccurred())
 				Expect(blocked).NotTo(BeNil())
 				Expect(blocked.reason).To(Equal(want))
@@ -249,7 +252,7 @@ var _ = Describe("Agent runners", func() {
 			ref := *gatewayRef
 			ref.Port = 9999
 			r := create(hyperspikeiov1.RunnerAgent{Egress: hyperspikeiov1.RunnerAgentEgress{ModelGateway: &ref}})
-			blocked, err := reconciler().syncAgentPolicy(ctx, r, forge())
+			blocked, err := reconciler().syncAgentPolicy(ctx, r, forge(), "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(blocked).NotTo(BeNil())
 			Expect(blocked.message).To(ContainSubstring("no port 9999"))
@@ -260,7 +263,7 @@ var _ = Describe("Agent runners", func() {
 			Expect(k8sClient.Create(ctx, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: gvisor}, Handler: "runsc"})).To(Succeed())
 			r := create(hyperspikeiov1.RunnerAgent{RuntimeClassName: gvisor,
 				Egress: hyperspikeiov1.RunnerAgentEgress{ModelGateway: gatewayRef}})
-			blocked, err := reconciler().syncAgentPolicy(ctx, r, forge())
+			blocked, err := reconciler().syncAgentPolicy(ctx, r, forge(), "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(blocked).To(BeNil())
 
@@ -272,7 +275,7 @@ var _ = Describe("Agent runners", func() {
 			Expect(np.Spec.Egress).To(HaveLen(4))
 
 			r.Spec.Agent = nil
-			_, err = reconciler().syncAgentPolicy(ctx, r, forge())
+			_, err = reconciler().syncAgentPolicy(ctx, r, forge(), "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(apierrors.IsNotFound(k8sClient.Get(ctx,
 				types.NamespacedName{Name: name + "-jobs", Namespace: DEFAULT}, &netv1.NetworkPolicy{}))).To(BeTrue())

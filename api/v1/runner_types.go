@@ -193,8 +193,10 @@ type RunnerAgentEgress struct {
 	ModelGateway *ServicePortRef `json:"modelGateway,omitempty"`
 
 	// fqdns are hosts outside the cluster that job pods may connect to,
-	// such as package mirrors. They need Cilium: without it, the Runner
-	// stops with CiliumRequired rather than allow more or less than listed.
+	// such as package mirrors, and the only names outside the cluster's,
+	// besides the forge's, that cluster DNS answers for them. They need
+	// Cilium: without it, the Runner stops with CiliumRequired rather than
+	// allow more or less than listed.
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=64
 	// +optional
@@ -213,8 +215,8 @@ type RunnerAgentEgress struct {
 // EgressFQDN is a host, or a pattern of hosts, and the ports allowed to it.
 type EgressFQDN struct {
 	// host is a host name, such as proxy.golang.org, or a pattern with "*"
-	// wildcards, such as "*.npmjs.org". "*" matches any characters valid
-	// in a DNS name, dots included.
+	// wildcards, such as "*.npmjs.org", which Cilium's matchPattern
+	// matches.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[-A-Za-z0-9.*]+$`

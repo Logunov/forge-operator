@@ -106,8 +106,10 @@ spec:
                       fqdns:
                         description: |-
                           fqdns are hosts outside the cluster that job pods may connect to,
-                          such as package mirrors. They need Cilium: without it, the Runner
-                          stops with CiliumRequired rather than allow more or less than listed.
+                          such as package mirrors, and the only names outside the cluster's,
+                          besides the forge's, that cluster DNS answers for them. They need
+                          Cilium: without it, the Runner stops with CiliumRequired rather than
+                          allow more or less than listed.
                         items:
                           description: EgressFQDN is a host, or a pattern of hosts,
                             and the ports allowed to it.
@@ -115,8 +117,8 @@ spec:
                             host:
                               description: |-
                                 host is a host name, such as proxy.golang.org, or a pattern with "*"
-                                wildcards, such as "*.npmjs.org". "*" matches any characters valid
-                                in a DNS name, dots included.
+                                wildcards, such as "*.npmjs.org", which Cilium's matchPattern
+                                matches.
                               maxLength: 253
                               minLength: 1
                               pattern: ^[-A-Za-z0-9.*]+$
