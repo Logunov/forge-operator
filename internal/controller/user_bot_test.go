@@ -40,13 +40,14 @@ import (
 var _ = Describe("User bots", func() {
 	ctx := context.Background()
 	const (
-		name       = "agent-bot"
-		getUser    = "GET /api/v1/users/" + name
-		listKeys   = "GET /api/v1/users/" + name + "/keys"
-		editUser   = "PATCH /api/v1/admin/users/" + name
-		createUsr  = "POST /api/v1/admin/users"
-		userTokens = "/api/v1/users/" + name + "/tokens"
-		adminToks  = "/api/v1/admin/users/" + name + "/tokens"
+		name         = "agent-bot"
+		getUser      = "GET /api/v1/users/" + name
+		listKeys     = "GET /api/v1/users/" + name + "/keys"
+		editUserPath = "/api/v1/admin/users/" + name
+		editUser     = "PATCH " + editUserPath
+		createUsr    = "POST /api/v1/admin/users"
+		userTokens   = "/api/v1/users/" + name + "/tokens"
+		adminToks    = "/api/v1/admin/users/" + name + "/tokens"
 	)
 	const botToken = "agent"
 	// emailField is the account's email in the forge's JSON.
@@ -163,6 +164,24 @@ var _ = Describe("User bots", func() {
 			// No password Secret is written.
 			err := k8sClient.Get(ctx, types.NamespacedName{Name: name + "-password", Namespace: DEFAULT}, &corev1.Secret{})
 			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "want NotFound, got %v", err)
+		})
+
+		It("deletes the account it created when it can't record it", func() {
+			f := newFakeGitea(map[string]fakeResponse{
+				getUser:                  {http.StatusNotFound, nil},
+				createUsr:                {http.StatusCreated, g.User{ID: accountID, UserName: name, Email: email, IsActive: true}},
+				"DELETE " + editUserPath: {http.StatusNoContent, nil},
+			})
+			defer f.Close()
+
+			// Never created in the API server, so the patch recording the
+			// account fails.
+			err := syncFor(f, gitea127, nil).upsertUser(ctx, bot())
+			Expect(err).To(MatchError(ContainSubstring("recording the bot's account")))
+			w := f.writes()
+			Expect(w).To(HaveLen(2))
+			Expect(w[0].route).To(Equal(createUsr))
+			Expect(w[1].route).To(Equal("DELETE " + editUserPath))
 		})
 
 		It("makes an existing bot restricted again", func() {
