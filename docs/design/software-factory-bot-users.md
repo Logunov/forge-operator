@@ -68,7 +68,7 @@ These facts come from reading the forges' source, at Gitea v1.27.3 (the operator
 - **Changing how non-bot users get tokens.** Admin-minted tokens would also lift the `sourceId` rule for people's accounts. That change affects existing users, so it is tracked separately in #824.
 - **Gitea deploy tokens.** They give git access without API access or the bot's identity, which is not what an agent needs. A `Repo.spec.deployTokens` field could come later for git-only consumers.
 - **Secretless tokens.** Pods authenticating with a projected ServiceAccount token is [workload identity](software-factory-workload-identity.md), Phase 3.
-- **Bots on a forge reached through `instance.connection` on Gitea.** The operator holds only an admin token for those, and Gitea needs the admin's password to mint another user's token. Such a User reports `AdminPasswordRequired`. A Phase 0 spike looks for a way around this; see the open questions.
+- **Bots on a forge reached through `instance.connection` on Gitea, or Forgejo before 16.** The operator holds only an admin token for those, and the forge needs the admin's password to mint another user's token. Such a User reports `AdminPasswordRequired`. The Phase 0 spike settled on an optional admin password Secret on the connection; see the open questions.
 
 ## API
 
@@ -159,7 +159,7 @@ Repositories []string `json:"repositories,omitempty"`
 | Reason | When |
 |---|---|
 | `TokenRepositoriesUnsupported` | A token has `repositories` and the forge is Gitea, or Forgejo older than v15. That token isn't created; the others are. |
-| `AdminPasswordRequired` | `bot` on a Gitea reached through `instance.connection`. |
+| `AdminPasswordRequired` | `bot` on a Gitea, or Forgejo older than v16, reached through `instance.connection` without `adminPasswordSecretRef`. |
 
 ## Design
 
@@ -183,7 +183,8 @@ The API conversion leaves the random password's hash in place, unlike the web UI
 |---|---|---|
 | Forgejo v16+ | The admin token the operator already uses | `/admin/users/{bot}/tokens` |
 | Gitea, Forgejo < v16, managed by the operator | Basic auth as the admin, from `<forge>-admin` (`username`, `password`) | `/users/{bot}/tokens` |
-| Gitea through `instance.connection` | None | `AdminPasswordRequired` |
+| Gitea, Forgejo < v16, through `instance.connection` with `adminPasswordSecretRef` | Basic auth as the admin the connection's token belongs to, with the password from that Secret | `/users/{bot}/tokens` |
+| Gitea, Forgejo < v16, through `instance.connection` without it | None | `AdminPasswordRequired` |
 
 The Gitea SDK's `CreateAccessToken`, `ListAccessTokens` and `DeleteAccessToken` act on the signed-in user, so `internal/client` gets three small helpers that take the target username. The SDK doesn't have `repositories` either, so the create helper sends its own `CreateAccessTokenOption` with the field. The rest of `syncToken` stays the same: it compares the Secret's annotations, replaces a token whose scopes changed, and cleans up a created token whose Secret write failed.
 
@@ -237,10 +238,23 @@ The same as any User: its tokens are revoked first, then the account is deleted.
 3. **Repository limits.** `repositories` and `TokenRepositoriesUnsupported`.
 4. **Rotation.** `rotateAfterHours`, `gracePeriodMinutes` and the status fields.
 5. **Docs.** A "Bots" section in `docs/resources/users.md`, and the first part of `docs/gitea/agents.md`.
+6. **Unmanaged Gitea.** `adminPasswordSecretRef` on `GiteaConnection`, from the open questions, with `docs/resources/external.md` and the bot section of `docs/resources/users.md`.
 
-Steps 2 to 4 each regenerate the CRDs, the chart and `docs/reference/api.md`.
+Steps 2 to 4 and 6 each regenerate the CRDs, the chart and `docs/reference/api.md`.
 
 ## Open questions
 
-- **Bots on unmanaged Gitea (Phase 0 spike).** Find a way to mint a bot's tokens on a Gitea the operator reaches only through `instance.connection` with an admin token. Candidates: an optional admin password Secret on `GiteaConnection`, reverse-proxy auth (`reqBasicOrRevProxyAuth` accepts it when `ENABLE_REVERSE_PROXY_AUTHENTICATION_API` is on), or a Gitea version that adds an admin token API. Until then, such a User reports `AdminPasswordRequired`.
+- **Bots on unmanaged Gitea (settled by the Phase 0 spike, [#857](https://github.com/hyperspike/forge-operator/issues/857)): an optional admin password Secret on `GiteaConnection`.** On 2026-12-13, against Gitea 1.27.3 and 28.4.0 (sqlite, rootless):
+
+  | Way to mint a token for `botty` | 1.27.3 | 28.4.0 |
+  |---|---|---|
+  | Admin token, `POST /users/botty/tokens`, with or without `Sudo: botty` | 401 "auth required" | 401 |
+  | Admin token, `POST /admin/users/botty/tokens` | 404, no such route | 404 |
+  | Admin basic auth, `POST /users/botty/tokens`, with or without `Sudo: botty` | 201 | 201, also once `botty` is `type: Bot` |
+  | Admin token sets the bot's password, the bot mints over basic auth | 201 | 201 for a user. A `Bot` can't have a password set (400 "a bot account cannot have a password or authentication source"). Going Bot → User → set password → mint → Bot works, and the token outlives the conversion back. |
+  | Reverse-proxy auth (`ENABLE_REVERSE_PROXY_AUTHENTICATION_API`), `X-WEBAUTH-USER: botty` | not tried | 403 for a `Bot`. The same header as `root` creates users, so anyone who can reach Gitea past the proxy is the admin. |
+
+  Only the admin's password works on both releases without weakening the bot or the forge. `GiteaConnection` gets an optional `adminPasswordSecretRef`. When it's set, a bot's tokens are minted over basic auth as the admin that `GET /user` names with the connection's token, with the same request the operator already sends to a Gitea it deploys (no `Sudo`). If that account isn't a site admin, the User reports it rather than trying. Without the field, the User reports `AdminPasswordRequired`, as now. The Secret joins `connectionSecretRefs`, so a changed password applies straight away, as the token does. Forgejo before 16 has the same gap and the same admin basic auth, so the field covers it too; the spike didn't try it. The password route is rejected: it gives the bot a usable password, and on Gitea 28 it turns the bot into a user while each token is minted, every rotation. Reverse-proxy auth is rejected because it needs the forge's config changed, and it trusts a header that anything reaching Gitea can send.
+
+  Basic auth limits which admin can be used. Gitea refuses it for an account with security keys enrolled, and asks an account with TOTP for a one-time code (`X-Gitea-OTP`) the operator can't give. An account that signs in only through OAuth2 has no password. The docs should say to give the operator its own local admin account without 2FA, and make the connection's token one of its tokens.
 - **Gitea 28 bot and basic auth (settled by the Phase 0 spike, [#857](https://github.com/hyperspike/forge-operator/issues/857)).** On Gitea 28.4.0, an account converted to `type: Bot` through `PATCH /admin/users/{name}` keeps its password hash, but Gitea refuses that password everywhere. Basic auth on the API answers 401, including for `POST /users/{name}/tokens` as the bot, and web sign-in fails with "Username or password is incorrect". The same password worked over basic auth before the conversion. Tokens the admin mints, signed in with its own password, work. A bot's password can't be used even by someone who knows it, so anvil doesn't need to clear the hash on Gitea 28.
