@@ -359,6 +359,11 @@ func (r *userSync) upsertUser(ctx context.Context, user *hyperv1.User) error {
 	}
 	if user.Spec.Bot && created != nil {
 		if err := r.recordBotAccount(ctx, user, created.ID); err != nil {
+			// Unrecorded, the account would be refused as someone else's
+			// from now on; deleting it lets the next try create it again.
+			if _, delErr := r.h.AdminDeleteUser(user.Name); delErr != nil {
+				return errors.Join(err, fmt.Errorf("deleting the unrecorded account: %w", delErr))
+			}
 			return err
 		}
 	}
