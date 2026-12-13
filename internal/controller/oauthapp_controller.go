@@ -88,6 +88,7 @@ func (r *OAuthAppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	before := app.DeepCopy()
 	res, err := r.reconcileApp(ctx, app)
+	app.Status.ObservedGeneration = app.Generation
 	changed := !equality.Semantic.DeepEqual(before.Status, app.Status)
 	return finishStatus(ctx, r.Client, app, before, changed, res, err)
 }

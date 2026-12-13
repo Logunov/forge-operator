@@ -62,6 +62,12 @@ type MigrateRepoSpec struct {
 
 // MigrateRepoStatus is the observed state of a MigrateRepo.
 type MigrateRepoStatus struct {
+	// observedGeneration is the metadata.generation the controller last
+	// reconciled; the conditions describe that spec. It is behind
+	// metadata.generation while a spec change hasn't been reconciled yet.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
 	// conditions report the migration's state. "Ready" is True once the
 	// repository exists in the forge, and False, with a reason such as
 	// OwnerNotReady or MigrationFailed, until then. "Synced" is True while

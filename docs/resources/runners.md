@@ -111,9 +111,12 @@ The operator can't remove a remote forge's registrations: scaling down or
 deleting the `Runner` leaves offline runners named `<runner>-<n>.<namespace>`
 for the forge's admins to remove.
 
-The runner pods are labelled `hyperspike.io/role: runner`, which the
-instance's [NetworkPolicies](../gitea/security.md#networkpolicies) let
-through.
+The runner pods are labelled `hyperspike.io/role: runner`. A `Runner` with
+`remote` isn't admitted by a managed instance's
+[NetworkPolicies](../gitea/security.md#networkpolicies), even when it points
+at one, unless the instance's `networkPolicy.clientScope` is `Cluster` (the
+default for an instance created before that field); admit its namespace
+there with `clientsFrom`, or set `clientScope: Cluster`.
 
 ## Ephemeral runners
 
@@ -378,6 +381,36 @@ the job; see gitea-runner's
 It needs Kubernetes 1.30+, works with Persistent and, on Gitea, Ephemeral
 runners, and isn't available to Ephemeral runners on Forgejo
 (`KubernetesBackendUnsupported`), which run forgejo-runner.
+
+Job pods carry these labels, through gitea-runner's `kubernetes.pod_template`:
+
+| Label | Value |
+|-------|-------|
+| `hyperspike.io/role` | `runner` |
+| `hyperspike.io/instance`, `hyperspike.io/instance-namespace` | the name and namespace of the managed forge the `Runner` registers with |
+| `hyperspike.io/runner` | the `Runner`'s name |
+| `hyperspike.io/runner-job` | `true` |
+
+Runner pods carry the first two rows too. The forge's NetworkPolicy admits
+pods with those labels, from the namespaces of its `Runner`s, to its HTTP
+and SSH ports (see [NetworkPolicies](../gitea/security.md#networkpolicies)).
+Select job pods with the last two, for your own NetworkPolicies, for
+example. None of them is in the runner StatefulSet's selector, so it never
+adopts a job pod.
+
+Labels aren't an authentication boundary: anyone who can create pods in a
+`Runner`'s namespace can set them. Use them to select job pods, not to
+trust them, and limit who can create pods in those namespaces.
+
+Upgrading to an operator that writes these labels restarts the runner
+pods of every `Runner` on a managed forge once, and a job still running is
+stopped after `shutdown_timeout`. With
+[NetworkPolicies](../gitea/security.md#networkpolicies) enabled, the
+forge keeps admitting every runner in the cluster (`clientScope` resolves
+to `Cluster` for a forge that existed before the upgrade), so those pods
+aren't cut off. Set the forge's `networkPolicy.clientScope: Forge` once
+they have restarted with the new labels; a job still running in an old
+pod at that point can't reach the forge and fails.
 
 ## Deleting
 

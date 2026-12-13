@@ -336,6 +336,10 @@ func (r *AuthReconciler) setReady(ctx context.Context, auth *hyperv1.Auth, id in
 		auth.Status.SourceID = id
 		changed = true
 	}
+	if auth.Status.ObservedGeneration != auth.Generation {
+		auth.Status.ObservedGeneration = auth.Generation
+		changed = true
+	}
 	if !changed {
 		return nil
 	}

@@ -89,6 +89,7 @@ func (r *OrgReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 	before := org.DeepCopy()
 	res, err := r.reconcileOrg(ctx, org)
+	org.Status.ObservedGeneration = org.Generation
 	changed := !equality.Semantic.DeepEqual(before.Status, org.Status)
 	return finishStatus(ctx, r.Client, org, before, changed, res, err)
 }

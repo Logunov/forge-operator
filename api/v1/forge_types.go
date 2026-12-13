@@ -352,13 +352,14 @@ type GiteaBackupSpec struct {
 //
 // With them enabled:
 //   - Gitea's HTTP port accepts the ingress controller or Gateway
-//     (ingressFrom), runners (pods labeled hyperspike.io/role: runner, in
-//     any namespace), this operator's namespace and clientsFrom.
+//     (ingressFrom), this Forge's runners and Woodpeckers (see
+//     clientScope), this operator's namespace and clientsFrom.
 //   - Gitea's SSH port accepts runners and clientsFrom, plus ingressFrom
 //     with spec.gateway.ssh, or everyone when externalSSH is set (the
 //     LoadBalancer's clients are outside the cluster).
 //   - Postgres and Valkey accept Gitea, their own cluster's pods (replication)
-//     and the operators that manage them (operatorsFrom).
+//     and the operators that manage them (operatorsFrom); Postgres also
+//     accepts this Forge's Woodpeckers.
 //   - With prometheus set, metrics ports accept metricsFrom.
 type NetworkPolicySpec struct {
 	// enabled creates the policies; disabling it deletes them.
@@ -375,6 +376,21 @@ type NetworkPolicySpec struct {
 	// +listType=atomic
 	// +optional
 	IngressFrom []netv1.NetworkPolicyPeer `json:"ingressFrom,omitempty"`
+
+	// clientScope chooses which runner and Woodpecker pods are admitted.
+	// Forge admits only pods labeled hyperspike.io/role and with this
+	// Forge's hyperspike.io/instance and hyperspike.io/instance-namespace
+	// labels, in the namespaces holding Runners or Woodpeckers that work
+	// for it. Cluster admits any pod labeled hyperspike.io/role: runner or
+	// woodpecker, in any namespace: it keeps Runners with spec.remote or a
+	// connection that point at this Forge working without clientsFrom, but
+	// also admits every CI job pod in the cluster. Unset, a Forge created
+	// with this release or later uses Forge, and one that existed before
+	// keeps Cluster, which its runners relied on; status.clientScope
+	// reports which.
+	// +kubebuilder:validation:Enum=Forge;Cluster
+	// +optional
+	ClientScope NetworkPolicyClientScope `json:"clientScope,omitempty"`
 
 	// clientsFrom selects other in-cluster clients of Gitea's HTTP and SSH
 	// ports, such as CI systems.
@@ -396,6 +412,19 @@ type NetworkPolicySpec struct {
 	// +optional
 	MetricsFrom []netv1.NetworkPolicyPeer `json:"metricsFrom,omitempty"`
 }
+
+// NetworkPolicyClientScope chooses which runner and Woodpecker pods a
+// Forge's NetworkPolicies admit.
+type NetworkPolicyClientScope string
+
+const (
+	// ClientScopeForge admits only the Forge's own runners and Woodpeckers,
+	// from the namespaces of the objects that run them.
+	ClientScopeForge NetworkPolicyClientScope = "Forge"
+	// ClientScopeCluster admits any runner or Woodpecker pod in the
+	// cluster, as before the Forge scope existed.
+	ClientScopeCluster NetworkPolicyClientScope = "Cluster"
+)
 
 // GiteaStorageSpec sets volume sizes. A size can grow after creation when the
 // volume's StorageClass allows expansion; it can't shrink. A size that can't
@@ -816,6 +845,12 @@ type IngressSpec struct {
 
 // ForgeStatus is the observed state of a Gitea or Forgejo instance.
 type ForgeStatus struct {
+	// observedGeneration is the metadata.generation the controller last
+	// reconciled; the conditions describe that spec. It is behind
+	// metadata.generation while a spec change hasn't been reconciled yet.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
 	// conditions report the instance's state. "Ready" is True once Gitea's
 	// API answers; DatabaseReady, CacheReady and InstanceReady report the
 	// parts it waits for.
@@ -850,6 +885,15 @@ type ForgeStatus struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	Host string `json:"host,omitempty"`
+
+	// clientScope is the spec.networkPolicy.clientScope in effect when it is
+	// unset: Forge for a Forge created with this release or later, Cluster
+	// for one that existed before it, so upgrading doesn't cut off its
+	// runners. Recorded once; set spec.networkPolicy.clientScope to change
+	// it.
+	// +kubebuilder:validation:Enum=Forge;Cluster
+	// +optional
+	ClientScope NetworkPolicyClientScope `json:"clientScope,omitempty"`
 }
 
 // GiteaBackupStatus reports a Gitea's backups.

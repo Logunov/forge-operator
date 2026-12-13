@@ -292,6 +292,12 @@ type RunnerCacheConfig struct {
 
 // RunnerStatus is the observed state of a Runner.
 type RunnerStatus struct {
+	// observedGeneration is the metadata.generation the controller last
+	// reconciled; the conditions describe that spec. It is behind
+	// metadata.generation while a spec change hasn't been reconciled yet.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
 	// tls is true when the runners connect to their forge over TLS.
 	// +optional
 	TLS bool `json:"tls,omitempty"`

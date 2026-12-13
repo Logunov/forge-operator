@@ -45,7 +45,7 @@ const (
 
 	// Labels on the Backups the schedule creates. backupInstanceLabel is
 	// also set on Backups created by hand, by the Backup controller.
-	backupInstanceLabel  = "hyperspike.io/instance"
+	backupInstanceLabel  = instanceLabel
 	backupScheduledLabel = "hyperspike.io/scheduled"
 
 	// BackupScheduled is the Gitea condition reporting the backup schedule.
@@ -265,7 +265,7 @@ func (r *ForgeReconciler) createScheduledBackup(ctx context.Context, gitea *hype
 			Namespace: gitea.Namespace,
 			Labels: map[string]string{
 				backupInstanceLabel:  gitea.Name,
-				backupScheduledLabel: "true",
+				backupScheduledLabel: labelTrue,
 			},
 		},
 		Spec: hyperv1.BackupSpec{Instance: hyperv1.InstanceType{Name: gitea.Name}},
@@ -315,7 +315,7 @@ func (r *ForgeReconciler) pruneBackups(ctx context.Context, gitea *hyperv1.Forge
 	completed := 0
 	for i := range backups {
 		b := &backups[i]
-		if b.Labels[backupScheduledLabel] != "true" || !b.DeletionTimestamp.IsZero() {
+		if b.Labels[backupScheduledLabel] != labelTrue || !b.DeletionTimestamp.IsZero() {
 			continue
 		}
 		switch b.Status.Phase {

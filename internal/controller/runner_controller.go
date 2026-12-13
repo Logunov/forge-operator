@@ -22,6 +22,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -82,6 +83,7 @@ func (r *RunnerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	before := runner.DeepCopy()
 	res, err := r.reconcileRunner(ctx, runner)
+	runner.Status.ObservedGeneration = runner.Generation
 	changed := !equality.Semantic.DeepEqual(before.Status, runner.Status)
 	return finishStatus(ctx, r.Client, runner, before, changed, res, err)
 }
@@ -169,7 +171,7 @@ func (r *RunnerReconciler) upsertRunner(ctx context.Context, runner *hyperv1.Run
 	if err := r.upsertRunnerJobRBAC(ctx, runner); err != nil {
 		return err
 	}
-	if err := r.upsertRunnerConfig(ctx, runner, false); err != nil {
+	if err := r.upsertRunnerConfig(ctx, runner, t.forge, false); err != nil {
 		return fmt.Errorf("config ConfigMap: %w", err)
 	}
 	if err := r.upsertRunnerSts(ctx, runner, t); err != nil {
@@ -480,7 +482,7 @@ func runnerStatefulSet(runner *hyperv1.Runner, t runnerTarget) *appsv1.StatefulS
 					// The role label tells runner pods apart from Gitea pods, which
 					// share the app.kubernetes.io labels; Gitea's NetworkPolicy
 					// admits it. It isn't in the selector, which is immutable.
-					Labels: runnerPodLabels(runner),
+					Labels: runnerPodLabels(runner, t.forge),
 				},
 				Spec: pod,
 			},
@@ -683,7 +685,7 @@ func (r *RunnerReconciler) upsertRunnerSts(ctx context.Context, runner *hyperv1.
 	logger := log.FromContext(ctx)
 
 	sts := runnerStatefulSet(runner, t)
-	if err := applyRunnerConfig(runner, &sts.Spec.Template, false); err != nil {
+	if err := applyRunnerConfig(runner, &sts.Spec.Template, t.forge, false); err != nil {
 		return err
 	}
 	applyRunnerCA(t, &sts.Spec.Template)
@@ -773,10 +775,12 @@ func runnerSecretRefs(obj client.Object) []string {
 	return nil
 }
 
-// runnerPodLabels labels runner pods: the selector labels plus their role.
-func runnerPodLabels(runner *hyperv1.Runner) map[string]string {
+// runnerPodLabels labels runner pods: the selector labels plus their role
+// and the Forge they register with, which its NetworkPolicy admits.
+func runnerPodLabels(runner *hyperv1.Runner, forge types.NamespacedName) map[string]string {
 	l := labels(runner.Name)
 	l[roleLabel] = roleRunner
+	maps.Copy(l, forgeLabels(forge))
 	return l
 }
 

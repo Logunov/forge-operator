@@ -160,6 +160,12 @@ type AuthCustomURLs struct {
 // AuthStatus is the observed state of an Auth, written by the anvil sidecar
 // of its instance.
 type AuthStatus struct {
+	// observedGeneration is the metadata.generation the controller last
+	// reconciled; the conditions describe that spec. It is behind
+	// metadata.generation while a spec change hasn't been reconciled yet.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
 	// sourceID is the ID of the login source in Gitea. The source is matched
 	// by name (the Auth's name); the ID is recorded for reference.
 	// +optional

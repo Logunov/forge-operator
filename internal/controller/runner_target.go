@@ -122,6 +122,9 @@ func (s runnerScope) tokenPaths() (post, get string) {
 type managedRunner struct {
 	h     *hyperspikeClient.Client
 	scope runnerScope
+	// forge is the Forge the operator deploys that the runners register
+	// with; zero for a forge reached through a connection.
+	forge types.NamespacedName
 }
 
 // resolveManagedRunner builds the client for a Runner's org or instance. A
@@ -129,7 +132,7 @@ type managedRunner struct {
 // its Ready condition saying why.
 func (r *RunnerReconciler) resolveManagedRunner(ctx context.Context, runner *hyperv1.Runner) (*managedRunner, ctrl.Result, error) {
 	if instance := runnerInstance(runner); instance != nil {
-		h, _, err := hyperspikeClient.Build(ctx, r.Client, instance, runner.Namespace)
+		h, forge, err := hyperspikeClient.Build(ctx, r.Client, instance, runner.Namespace)
 		switch {
 		case errors.IsNotFound(err) && giteaGone(ctx, r.Client, *instance, runner.Namespace):
 			markCondition(runner, &runner.Status.Conditions, conditionReady, metav1.ConditionFalse, reasonGiteaNotFound, err.Error())
@@ -141,10 +144,10 @@ func (r *RunnerReconciler) resolveManagedRunner(ctx context.Context, runner *hyp
 				fmt.Sprintf("waiting for gitea instance %q to be ready", instance.Name))
 			return nil, waitForGitea(ctx, r.Client, instanceKey(*instance, runner.Namespace)), nil
 		}
-		return &managedRunner{h: h}, ctrl.Result{}, nil
+		return &managedRunner{h: h, forge: forgeKey(forge)}, ctrl.Result{}, nil
 	}
 
-	h, _, org, err := hyperspikeClient.BuildFromOrg(ctx, r.Client, runner.Spec.Org, runner.Namespace)
+	h, forge, org, err := hyperspikeClient.BuildFromOrg(ctx, r.Client, runner.Spec.Org, runner.Namespace)
 	if err != nil {
 		// The Org and its Gitea are watched; their creation requeues the
 		// Runner. Another NotFound, such as the Gitea's admin Secret, isn't,
@@ -164,7 +167,47 @@ func (r *RunnerReconciler) resolveManagedRunner(ctx context.Context, runner *hyp
 			fmt.Sprintf("waiting for the gitea instance of org %q to be ready", runner.Spec.Org.Name))
 		return nil, waitForGitea(ctx, r.Client, instanceKey(org.Spec.Instance, org.Namespace)), nil
 	}
-	return &managedRunner{h: h, scope: runnerScope{org: org.GiteaName()}}, ctrl.Result{}, nil
+	return &managedRunner{h: h, scope: runnerScope{org: org.GiteaName()}, forge: forgeKey(forge)}, ctrl.Result{}, nil
+}
+
+// forgeKey is the key of a Forge the operator deploys, zero for none.
+func forgeKey(forge *hyperv1.Forge) types.NamespacedName {
+	if forge == nil {
+		return types.NamespacedName{}
+	}
+	return client.ObjectKeyFromObject(forge)
+}
+
+// runnerForge is the Forge the operator deploys that a Runner's runners
+// register with, read from its spec and its Org's, without building a
+// client. ok is false for spec.remote, a forge reached through a
+// connection, or an Org that doesn't exist.
+func runnerForge(ctx context.Context, c client.Client, runner *hyperv1.Runner) (types.NamespacedName, bool, error) {
+	if runner.Spec.Remote != nil {
+		return types.NamespacedName{}, false, nil
+	}
+	if instance := runnerInstance(runner); instance != nil {
+		if instance.Connection != nil || instance.Name == "" {
+			return types.NamespacedName{}, false, nil
+		}
+		return instanceKey(*instance, runner.Namespace), true, nil
+	}
+	ref := runner.Spec.Org
+	if ref == nil {
+		return types.NamespacedName{}, false, nil
+	}
+	ns := ref.Namespace
+	if ns == "" {
+		ns = runner.Namespace
+	}
+	org := &hyperv1.Org{}
+	if err := c.Get(ctx, types.NamespacedName{Name: ref.Name, Namespace: ns}, org); err != nil {
+		return types.NamespacedName{}, false, client.IgnoreNotFound(err)
+	}
+	if org.Spec.Instance.Connection != nil || org.Spec.Instance.Name == "" {
+		return types.NamespacedName{}, false, nil
+	}
+	return instanceKey(org.Spec.Instance, org.Namespace), true, nil
 }
 
 // runnerTarget is what the runner pods need to register: the forge's URL,
@@ -177,6 +220,10 @@ type runnerTarget struct {
 	// certificate needs no extra CA.
 	ca     *corev1.VolumeSource
 	caHash string
+	// forge is the Forge the operator deploys that the runners register
+	// with, zero for any other; its pods are labeled with it so the
+	// Forge's NetworkPolicy admits them.
+	forge types.NamespacedName
 }
 
 // managedTarget is the target of a forge the operator talks to: the URL
@@ -186,7 +233,8 @@ type runnerTarget struct {
 // may be in another.
 func managedTarget(runner *hyperv1.Runner, m *managedRunner) runnerTarget {
 	t := runnerTarget{
-		url: m.h.URL(),
+		url:   m.h.URL(),
+		forge: m.forge,
 		token: corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: runner.Name},
 			Key:                  runnerTokenKey,

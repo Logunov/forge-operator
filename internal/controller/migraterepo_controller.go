@@ -63,6 +63,7 @@ func (r *MigrateRepoReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	before := repo.DeepCopy()
 	res, err := r.reconcileMigrateRepo(ctx, repo)
+	repo.Status.ObservedGeneration = repo.Generation
 	changed := !equality.Semantic.DeepEqual(before.Status, repo.Status)
 	return finishStatus(ctx, r.Client, repo, before, changed, res, err)
 }

@@ -572,6 +572,13 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              observedGeneration:
+                description: |-
+                  observedGeneration is the metadata.generation the controller last
+                  reconciled; the conditions describe that spec. It is behind
+                  metadata.generation while a spec change hasn't been reconciled yet.
+                format: int64
+                type: integer
               provisioned:
                 description: |-
                   provisioned is true once the org exists in the forge.
