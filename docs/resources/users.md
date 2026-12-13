@@ -213,7 +213,8 @@ A bot that runs code someone else can steer, such as an agent reading
 issues, shouldn't have write access to the repositories it works on.
 Anything it pushes can run on any runner that serves the repository, with
 the repository's secrets. Have it work from a fork, with read access to
-the repository, so its pull requests wait for approval. The
+the repository, so its pull requests wait for approval.
+[AI agents](../gitea/agents.md) sets one up end to end, and the
 [software factory design](../design/software-factory-agent.md#security-keeping-the-agent-in-its-sandbox)
 has the details.
 
