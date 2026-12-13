@@ -293,7 +293,7 @@ func (r *userSync) editUser(ctx context.Context, user *hyperv1.User, opt g.EditU
 			return err
 		}
 		if f.botType {
-			body, err := json.Marshal(opt)
+			body, err := json.Marshal(opt) // #nosec G117 -- the password is dropped below, and never set
 			if err != nil {
 				return err
 			}
@@ -319,7 +319,7 @@ func (r *userSync) editUser(ctx context.Context, user *hyperv1.User, opt g.EditU
 
 // botAdminSecretField indexes Users by the <forge>-admin Secret their bot
 // tokens are minted with, as namespace/name.
-const botAdminSecretField = ".spec.botAdminSecret"
+const botAdminSecretField = ".spec.botAdminSecret" // #nosec G101 -- an index name, not a credential
 
 // botAdminSecretRefs lists the <forge>-admin Secret a bot User with tokens
 // on a Forge the operator deploys reads, so an admin password set or changed
