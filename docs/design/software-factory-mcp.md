@@ -64,11 +64,11 @@ Other findings:
 
 - **Repo-limited tokens work.** A restricted bot with a `write:issue`, `write:repository` token limited to one repository goes from an issue to a PR through gitea-mcp. It can't push to another repository it collaborates on, and it can't see private repositories outside the list. It can open issues and comment on public repositories outside the list. Forgejo leaves a repo-limited token read access to public repositories (`services/authz/specific_repos_reducer.go`), and read access is enough to open issues and comment.
 - **Tools that need `read:user` fail with a repo-limited token**, such as `get_me` and `repo_read list_my_repos`. The token can't carry that scope, so agents name the repository instead.
-- **Stateless HTTP mode uses each request's bearer token.** The server started with no token served the bot and the admin, each with their own permissions. A request without a token isn't refused, though: it runs anonymously, so it can read public repositories and nothing else. The NetworkPolicy on `clientsFrom` decides who can send requests at all.
+- **Stateless HTTP mode uses each request's bearer token.** The server started with no token served the bot and the admin, each with their own permissions. A request without a token isn't refused, though: it runs anonymously, so it can read public repositories and nothing else, or nothing when the forge requires sign-in to view. The NetworkPolicy on `clientsFrom` decides who can send requests at all.
 
 ## Design outline
 
-- **Spec:** `enabled`, `image` (default chosen by the spike), `replicas`, `resources`, `readOnly`, and `clientsFrom` (NetworkPolicy peers, like `networkPolicy.clientsFrom`). There is no PodTemplateSpec.
+- **Spec:** `enabled`, `image` (default `docker.gitea.com/gitea-mcp-server`, pinned to a release, not `latest` as the spike ran), `replicas`, `resources`, `readOnly`, and `clientsFrom` (NetworkPolicy peers, like `networkPolicy.clientsFrom`). There is no PodTemplateSpec.
 - **Objects:** a Deployment, a Service, a NetworkPolicy, and, with `spec.tls`, a cert-manager Certificate, as the forge's own Service has. They are owned by the Forge and named `<forge>-mcp`.
 - **No stored token.** The server is started with no PAT. Requests without a bearer token act anonymously, so they can read only public repositories. Agents send their bot's token, from the same Actions secret their workflow already uses (see [bot users](software-factory-bot-users.md)).
 - **Network.**
