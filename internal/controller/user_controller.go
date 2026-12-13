@@ -31,8 +31,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
@@ -51,6 +53,17 @@ type UserReconciler struct {
 type userSync struct {
 	*UserReconciler
 	h *hclient.Client
+	// api sends the API calls the SDK lacks, as the admin; callerFor(h)
+	// when nil.
+	api forgeCaller
+	// basic, when set, replaces signing in to the forge with a password,
+	// for tests.
+	basic func(user, password string) forgeCaller
+	// forge is the forge's version and capabilities, once asked for.
+	forge *forgeInfo
+	// missing is what the forge lacks for the spec, which makes the User
+	// not Ready without an error.
+	missing *missingCapability
 }
 
 const userFinalizer = "user.hyperspike.io/finalizer"
@@ -121,6 +134,12 @@ func (r *UserReconciler) reconcileUser(ctx context.Context, user *hyperv1.User) 
 	}
 
 	err = s.upsertUser(ctx, user)
+	if refused, ok := errors.AsType[*missingCapability](err); ok {
+		// Nothing more is done with an account the User may not manage;
+		// the account's deletion in the forge changes nothing watched.
+		markCondition(user, &user.Status.Conditions, conditionReady, metav1.ConditionFalse, refused.reason, refused.message)
+		return ctrl.Result{RequeueAfter: missingCapabilityRecheck}, nil
+	}
 	if err != nil {
 		markReadyCondition(user, &user.Status.Conditions, err, "", "", "")
 		return ctrl.Result{}, err
@@ -129,9 +148,29 @@ func (r *UserReconciler) reconcileUser(ctx context.Context, user *hyperv1.User) 
 	// A failing token or Actions setting marks the User not Ready but
 	// doesn't hold back the import of other forge accounts.
 	err = s.syncUserSettings(ctx, user)
-	markReadyCondition(user, &user.Status.Conditions, err, metav1.ConditionTrue, reasonSynced,
-		"the account exists in the forge and matches the spec")
-	return ctrl.Result{}, errors.Join(err, s.importUsers(ctx, user))
+	res := s.markSynced(user, err)
+	return res, errors.Join(err, s.importUsers(ctx, user))
+}
+
+// markSynced sets the User's Ready condition from the outcome of syncing
+// its settings, err, and what the forge was found to lack.
+func (s *userSync) markSynced(user *hyperv1.User, err error) ctrl.Result {
+	switch {
+	case s.missing == nil:
+		markReadyCondition(user, &user.Status.Conditions, err, metav1.ConditionTrue, reasonSynced,
+			"the account exists in the forge and matches the spec")
+		return ctrl.Result{}
+	case err == nil:
+		markCondition(user, &user.Status.Conditions, conditionReady, metav1.ConditionFalse, s.missing.reason, s.missing.message)
+	default:
+		// Report both, keeping the missing capability's reason, so it isn't
+		// hidden until the other error is fixed.
+		markCondition(user, &user.Status.Conditions, conditionReady, metav1.ConditionFalse, s.missing.reason,
+			s.missing.message+"; "+err.Error())
+	}
+	// Nothing the operator watches changes when a forge behind a
+	// connection is upgraded, so check again now and then.
+	return ctrl.Result{RequeueAfter: missingCapabilityRecheck}
 }
 
 // importUsers creates a User for each forge account that has none, in the
@@ -218,6 +257,11 @@ func compareUsers(u1, u2 *g.User) bool {
 	if u1.IsActive != u2.IsActive {
 		return false
 	}
+	// Only bots are made restricted; whether anyone else is is left to the
+	// forge's admins.
+	if u1.Restricted && !u2.Restricted {
+		return false
+	}
 	return true
 }
 
@@ -234,32 +278,55 @@ func (r *userSync) upsertUser(ctx context.Context, user *hyperv1.User) error {
 	// Users the operator manages are always active. Gitea and Forgejo create
 	// admin-API users active, but older releases, or an admin in the web UI,
 	// can leave one inactive, and it then can't sign in.
+	// A bot is a restricted user: it sees only what it is given, and the
+	// forges always ask for approval before running its fork PRs' workflows.
 	want := &g.User{
-		Email:    user.Spec.Email,
-		FullName: user.Spec.FullName,
-		IsAdmin:  user.Spec.Admin,
-		IsActive: true,
+		Email:      user.Spec.Email,
+		FullName:   user.Spec.FullName,
+		IsAdmin:    user.Spec.Admin,
+		IsActive:   true,
+		Restricted: user.Spec.Bot,
+	}
+	var restricted *bool
+	if user.Spec.Bot {
+		restricted = new(true)
 	}
 	if fetched != nil && res.StatusCode == 200 {
+		if user.Spec.Bot && !ownsBotAccount(user, fetched) {
+			return &missingCapability{reason: reasonAccountExists, message: fmt.Sprintf(
+				"the forge already has an account named %s that this bot didn't create; a bot doesn't take over "+
+					"an account, since whoever could sign in to it still could. Delete the account in the forge, "+
+					"or give the bot another name", user.Name)}
+		}
 		if err := r.reconcileSSHKeys(user); err != nil {
 			return err
 		}
 		if !compareUsers(want, fetched) {
 			logger.Info("updating user", "user", user.Name, "instance", user.Spec.Instance.Name)
-			if _, err := r.h.AdminEditUser(user.Name, g.EditUserOption{
-				Email:     &user.Spec.Email,
-				FullName:  &user.Spec.FullName,
-				LoginName: loginName,
-				Admin:     new(user.Spec.Admin),
-				Active:    new(true),
+			if err := r.editUser(ctx, user, g.EditUserOption{
+				Email:      &user.Spec.Email,
+				FullName:   &user.Spec.FullName,
+				LoginName:  loginName,
+				Admin:      new(user.Spec.Admin),
+				Active:     new(true),
+				Restricted: restricted,
 			}); err != nil {
 				logger.Error(err, "failed to update user", "user", user.Name)
 				return err
 			}
 		}
+		if user.Spec.Bot {
+			return r.syncBotType(ctx, user)
+		}
 		return nil
 	}
-	pw, err := r.password(ctx, user)
+	var pw string
+	if user.Spec.Bot {
+		// Nobody keeps a bot's password, so nobody can sign in to it.
+		pw, err = randString(botPasswordLength)
+	} else {
+		pw, err = r.password(ctx, user)
+	}
 	if err != nil {
 		return err
 	}
@@ -277,12 +344,28 @@ func (r *userSync) upsertUser(ctx context.Context, user *hyperv1.User) error {
 		logger.Error(err, "failed to create user", "user", user.Name)
 		return err
 	}
-	if created != nil && !created.IsActive {
-		if _, err := r.h.AdminEditUser(user.Name, g.EditUserOption{
-			LoginName: loginName,
-			Active:    new(true),
+	if user.Spec.Bot && created != nil {
+		if err := r.recordBotAccount(ctx, user, created.ID); err != nil {
+			// Unrecorded, the account would be refused as someone else's
+			// from now on; deleting it lets the next try create it again.
+			if _, delErr := r.h.AdminDeleteUser(user.Name); delErr != nil {
+				return errors.Join(err, fmt.Errorf("deleting the unrecorded account: %w", delErr))
+			}
+			return err
+		}
+	}
+	if created != nil && (!created.IsActive || user.Spec.Bot) {
+		if err := r.editUser(ctx, user, g.EditUserOption{
+			LoginName:  loginName,
+			Active:     new(true),
+			Restricted: restricted,
 		}); err != nil {
 			logger.Error(err, "failed to activate user", "user", user.Name)
+			return err
+		}
+	}
+	if user.Spec.Bot {
+		if err := r.syncBotType(ctx, user); err != nil {
 			return err
 		}
 	}
@@ -388,8 +471,23 @@ func (r *userSync) reconcileSSHKeys(user *hyperv1.User) error {
 // team still lists the user reports it as missing. The forge also refuses
 // while the user owns repositories, and won't remove an org's last owner;
 // those are left for a person to resolve. Each refusal is a Warning event on
-// the User and an error, so the finalizer is kept and the delete retried.
+// the User and an error, so the finalizer is kept and the delete retried. A
+// bot deletes only the account it created.
 func (r *userSync) deleteUser(ctx context.Context, user *hyperv1.User) error {
+	if user.Spec.Bot {
+		// A bot refused an account it didn't create; deleting the bot
+		// leaves that account alone.
+		acct, resp, err := r.h.GetUserInfo(user.Name)
+		if err != nil && isNotFound(resp) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !ownsBotAccount(user, acct) {
+			return nil
+		}
+	}
 	// Deleting the account deletes its tokens too; revoking them first
 	// covers the forge refusing the account's deletion.
 	revokeErr := r.revokeTokens(ctx, user)
@@ -467,8 +565,16 @@ func (r *UserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &hyperv1.User{}, botAdminSecretField,
+		botAdminSecretRefs); err != nil {
+		return err
+	}
 	return b.
 		For(&hyperv1.User{}).
+		// The <forge>-admin Secret a bot's tokens are minted with, which may
+		// be in another namespace than the User.
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(botAdminSecretReferrers(mgr.GetClient())),
+			builder.WithPredicates(secretDataChanged)).
 		// Token Secrets: deleting one replaces its token.
 		Owns(&corev1.Secret{}).
 		Watches(&hyperv1.Forge{}, usersOnGitea(mgr.GetClient()), readinessChanged).

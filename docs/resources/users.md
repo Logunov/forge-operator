@@ -84,7 +84,71 @@ kubectl get secret ci-bot-ci-token -o jsonpath='{.data.token}' | base64 -d
 - The forge only creates tokens for a user signing in with its own
   password, so the operator signs in with the password from
   `spec.password`. Tokens fail if that password was changed in the forge,
-  and a `User` with a `sourceId` can't have tokens.
+  and a `User` with a `sourceId` can't have tokens. A [bot](#bots)'s
+  tokens are minted by the forge's admin instead.
+
+## Bots
+
+`bot: true` makes an account for a program, such as an AI agent or a CI
+job, rather than a person:
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: User
+metadata:
+  name: triage-bot
+spec:
+  instance:
+    name: gitea
+  bot: true
+  email: triage-bot@noreply.git.example.com
+  tokens:
+  - name: agent
+    scopes: [write:repository, write:issue]
+```
+
+- **Nobody can sign in to it.** The account is created with a random
+  password that the operator doesn't keep, and no password Secret is
+  written. A bot can't have `password`, `sourceId`, `loginName` or
+  `admin`.
+- **Its tokens are minted by the admin.** On Forgejo 16 and later the
+  operator uses the admin token. On Gitea, and older Forgejo, it signs in
+  as the admin with the password in the `<forge>-admin` Secret, and
+  creates the tokens as soon as that Secret has one. A Gitea, or a
+  Forgejo before 16, reached through [`instance.connection`](external.md)
+  has no such Secret, so a bot's tokens aren't created there, and `Ready`
+  is False with `AdminPasswordRequired`. The User asks the forge again every
+  hour, so its tokens are created without an edit if the forge is later
+  upgraded to a release that can mint them.
+- **It's a restricted user.** It sees only the orgs, teams and
+  repositories it is given, even public ones. Give it access to each
+  repository it needs, as a collaborator or through a team. Both forges
+  also always ask for approval before running the workflows of a
+  restricted user's pull requests from a fork, however many have been
+  merged.
+- **It has the forge's bot type** on Gitea 28 and later, which can't be
+  a site admin. Forgejo gets one in a later release, and the operator
+  sets it there once the forge has it.
+- **Give it an email address nobody receives mail at,** such as one under
+  your forge's `NO_REPLY_ADDRESS` domain. On a forge with mail
+  configured, whoever reads the account's mail can reset its password.
+- **It only manages an account it created.** If the forge already has an
+  account with the bot's name, the operator leaves it alone, since
+  whoever could sign in to it, through its password, tokens or a login
+  source, still could. `Ready` is False with `AccountExists` until you
+  delete the account in the forge or give the bot another name, and
+  deleting the `User` doesn't delete the account. The operator records
+  the account it created in the `hyperspike.io/bot-account-id`
+  annotation.
+- `bot` can't be changed on an existing `User`. Create a new one instead.
+
+A bot that runs code someone else can steer, such as an agent reading
+issues, shouldn't have write access to the repositories it works on.
+Anything it pushes can run on any runner that serves the repository, with
+the repository's secrets. Have it work from a fork, with read access to
+the repository, so its pull requests wait for approval. The
+[software factory design](../design/software-factory-agent.md#security-keeping-the-agent-in-its-sandbox)
+has the details.
 
 ## Actions secrets and variables
 
@@ -93,7 +157,8 @@ see [Actions secrets and variables](actions.md).
 
 ## Deleting
 
-Deleting a `User` deletes the account. The forge refuses while the user
+Deleting a `User` deletes the account, except a bot's account it didn't
+create. The forge refuses while the user
 owns repositories, or is the last owner of an org; the operator first
 removes the user from its orgs, and on a refusal keeps the `User` with a
 `DeleteRefused` Warning event until you resolve it (transfer or delete the
@@ -104,5 +169,8 @@ without calling it.
 
 `Ready` is True once the account exists and matches the spec. While it's
 False the reason says why: `GiteaNotFound`, `GiteaNotReady` (the instance
-is starting), or `SyncFailed` with the forge's error. `status.tokens` lists
+is starting), `AdminPasswordRequired` (a bot's tokens on a Gitea, or a
+Forgejo before 16, reached through a connection; if another error happens
+too, its message is added), `AccountExists` (a bot's name is taken by an
+account it didn't create), or `SyncFailed` with the forge's error. `status.tokens` lists
 the tokens the operator created and where they were written.

@@ -23,7 +23,23 @@ import (
 
 // UserSpec is the desired state of a forge account.
 // +kubebuilder:validation:XValidation:rule="!has(self.tokens) || size(self.tokens) == 0 || !has(self.sourceId) || self.sourceId == 0",message="tokens need the forge's own password, which a user with a sourceId doesn't sign in with"
+// +kubebuilder:validation:XValidation:rule="!has(self.bot) || !self.bot || ((!has(self.password) || ((!has(self.password.name) || size(self.password.name) == 0) && size(self.password.key) == 0)) && (!has(self.sourceId) || self.sourceId == 0) && (!has(self.loginName) || size(self.loginName) == 0) && (!has(self.admin) || !self.admin))",message="a bot has no password, login source or admin rights"
+// +kubebuilder:validation:XValidation:rule="(has(self.bot) && self.bot) == (has(oldSelf.bot) && oldSelf.bot)",message="bot can't be changed on an existing User"
 type UserSpec struct {
+	// bot makes an account for a program, such as an agent, rather than a
+	// person. Nobody can sign in to it: the operator gives it a random
+	// password that it doesn't keep, and mints its tokens with the forge's
+	// admin account. The account is a restricted user, which sees only the
+	// orgs, teams and repositories it is given, and whose PRs from forks
+	// always wait for approval before their workflows run. On Gitea 28 and
+	// later it also has Gitea's bot type. A bot can't have password,
+	// sourceId, loginName or admin, and its email should be an address
+	// nobody receives mail at, since a forge with mail configured lets
+	// whoever reads it reset the password. Changing bot on an existing User
+	// is refused: create a new User.
+	// +optional
+	Bot bool `json:"bot,omitempty"`
+
 	// email is the user's email address.
 	// +kubebuilder:validation:MinLength=3
 	// +kubebuilder:validation:MaxLength=254
@@ -82,7 +98,8 @@ type UserSpec struct {
 
 	// tokens are access tokens for the user, each written to a Secret. The
 	// forge only creates a token for the user signing in with its password,
-	// so a user with a sourceId can't have tokens. Each token needs a
+	// so a user with a sourceId can't have tokens. A bot's tokens are
+	// minted with the forge's admin account instead. Each token needs a
 	// Secret of its own.
 	// +listType=map
 	// +listMapKey=name
