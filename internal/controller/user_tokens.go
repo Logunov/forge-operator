@@ -47,7 +47,7 @@ const (
 
 // reasonTokenRepositoriesUnsupported: a token is limited to repositories,
 // which the forge can't do.
-const reasonTokenRepositoriesUnsupported = "TokenRepositoriesUnsupported"
+const reasonTokenRepositoriesUnsupported = "TokenRepositoriesUnsupported" // #nosec G101 -- a condition reason, not a credential
 
 // tokenSecretName is the Secret an access token is written to.
 func tokenSecretName(user *hyperv1.User, t *hyperv1.AccessToken) string {
