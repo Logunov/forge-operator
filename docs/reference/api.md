@@ -483,6 +483,23 @@ _Appears in:_
 | `publicKeySecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | publicKeySecretRef is the key of a Secret, in the same namespace,<br />holding the public key, such as one written next to its private key. |  | Optional: \{\} <br /> |
 
 
+#### EgressFQDN
+
+
+
+EgressFQDN is a host, or a pattern of hosts, and the ports allowed to it.
+
+
+
+_Appears in:_
+- [RunnerAgentEgress](#runneragentegress)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `host` _string_ | host is a host name, such as proxy.golang.org, or a pattern with "*"<br />wildcards, such as "*.npmjs.org". "*" matches any characters valid<br />in a DNS name, dots included. |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: `^[-A-Za-z0-9.*]+$` <br />Required: \{\} <br /> |
+| `ports` _integer array_ | ports allowed to the host. Defaults to 443. |  | MaxItems: 8 <br />items:Maximum: 65535 <br />items:Minimum: 1 <br />Optional: \{\} <br /> |
+
+
 #### Forge
 
 
@@ -1374,6 +1391,44 @@ operator doesn't manage.
 | `status` _[RunnerStatus](#runnerstatus)_ | status is the observed state of the Runner. |  | Optional: \{\} <br /> |
 
 
+#### RunnerAgent
+
+
+
+RunnerAgent is the sandbox a Runner's jobs run in when they run AI
+agents.
+
+
+
+_Appears in:_
+- [RunnerSpec](#runnerspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `runtimeClassName` _string_ | runtimeClassName is the RuntimeClass job pods run with, such as<br />gvisor or kata, so a job that escapes its container lands in a<br />sandboxed kernel rather than on the node. Unset uses the cluster's<br />default runtime. A RuntimeClass that doesn't exist stops the Runner<br />with RuntimeClassNotFound. |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
+| `maxDurationMinutes` _integer_ | maxDurationMinutes is the longest a job pod may run before the<br />kubelet stops it (activeDeadlineSeconds). gitea-runner's job timeout<br />is set a minute shorter, unless config.timeoutMinutes is shorter<br />still, so the job is reported as failed rather than lost. Defaults<br />to 60. | 60 | Maximum: 1440 <br />Minimum: 2 <br />Optional: \{\} <br /> |
+| `egress` _[RunnerAgentEgress](#runneragentegress)_ | egress is where job pods may connect besides the forge and cluster<br />DNS, which are always allowed. Everything else, the Kubernetes API<br />included, is denied. |  | Optional: \{\} <br /> |
+
+
+#### RunnerAgentEgress
+
+
+
+RunnerAgentEgress lists the destinations an agent Runner's job pods may
+connect to.
+
+
+
+_Appears in:_
+- [RunnerAgent](#runneragent)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `modelGateway` _[ServicePortRef](#serviceportref)_ | modelGateway is the Service that proxies model requests and holds<br />the model provider's keys, such as agentgateway or LiteLLM. Job pods<br />may connect to it, and get its URL as MODEL_GATEWAY_URL; they never<br />see a key. It must be in another namespace than the Runner's, whose<br />pods the runner can exec into. |  | Optional: \{\} <br /> |
+| `fqdns` _[EgressFQDN](#egressfqdn) array_ | fqdns are hosts outside the cluster that job pods may connect to,<br />such as package mirrors. They need Cilium: without it, the Runner<br />stops with CiliumRequired rather than allow more or less than listed. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
+| `cidrs` _string array_ | cidrs are address ranges job pods may connect to, on any port, for<br />hosts with fixed addresses. |  | MaxItems: 64 <br />items:MaxLength: 43 <br />items:XValidation: \{isCIDR(self) must be a CIDR    <nil>\} <br />Optional: \{\} <br /> |
+
+
 #### RunnerAutoscaling
 
 
@@ -1513,6 +1568,7 @@ _Appears in:_
 | `org` _[OrgRef](#orgref)_ | org to register the runners in, on the org's Gitea. Exactly one of<br />org, instance and remote is set. |  | Optional: \{\} <br /> |
 | `instance` _[InstanceType](#instancetype)_ | instance registers the runners instance-wide on a Gitea, so every<br />repository on it can use them. An instance with neither a name nor a<br />connection is treated as unset. |  | Optional: \{\} <br /> |
 | `remote` _[RunnerRemote](#runnerremote)_ | remote registers the runners with a forge the operator doesn't<br />manage, such as a Gitea in another cluster, using a registration token<br />minted there. The operator makes no API calls to that forge, so it<br />can't remove the runners' registrations when replicas are scaled away<br />or the Runner is deleted. |  | Optional: \{\} <br /> |
+| `agent` _[RunnerAgent](#runneragent)_ | agent runs each job in a sandbox for AI agents: a RuntimeClass, a<br />deadline, and egress limited to the forge, a model gateway, cluster<br />DNS and the destinations listed, through a NetworkPolicy written<br />before any runner pod starts. It needs backend Kubernetes, which on<br />Forgejo needs mode Persistent. While the cluster can't enforce it,<br />the Runner runs no runner pods and Ready says why. Changing it rolls<br />the runner pods; jobs already running keep running under the new<br />policy. |  | Optional: \{\} <br /> |
 
 
 #### RunnerStatus
@@ -1599,6 +1655,25 @@ _Appears in:_
 | `loadBalancerIP` _string_ | loadBalancerIP requests a specific IP from load balancers that support<br />it, giving the instance a stable public address. |  | Optional: \{\} <br /> |
 | `loadBalancerSourceRanges` _string array_ | loadBalancerSourceRanges restricts which client CIDRs can reach SSH. |  | Optional: \{\} <br /> |
 | `externalTrafficPolicy` _[ServiceExternalTrafficPolicy](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#serviceexternaltrafficpolicy-v1-core)_ | externalTrafficPolicy of the Service. Local preserves client source IPs<br />and only routes to nodes running Gitea. |  | Enum: [Cluster Local] <br />Optional: \{\} <br /> |
+
+
+#### ServicePortRef
+
+
+
+ServicePortRef is a port of a Service, in any namespace.
+
+
+
+_Appears in:_
+- [RunnerAgentEgress](#runneragentegress)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | name of the Service. |  | MaxLength: 63 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `namespace` _string_ | namespace of the Service. Defaults to the Runner's, which a model<br />gateway may not be in. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
+| `port` _integer_ | port is the Service's port number. |  | Maximum: 65535 <br />Minimum: 1 <br />Required: \{\} <br /> |
+| `scheme` _string_ | scheme of the URL job pods get. Defaults to http. |  | Enum: [http https] <br />Optional: \{\} <br /> |
 
 
 #### SigningSpec

@@ -188,9 +188,22 @@ func runnerConfigYAML(runner *hyperv1.Runner, forge types.NamespacedName, forgej
 	// forgejo-runner has no Kubernetes backend; Forgejo's Kubernetes-backend
 	// Runners are Persistent, and run gitea-runner.
 	if kubernetesBackend(runner) && !forgejo {
-		out.Kubernetes = &runnerConfigKubernetes{PodTemplate: map[string]any{
-			"metadata": map[string]any{"labels": runnerJobPodLabels(runner, forge)},
-		}}
+		tmpl := map[string]any{"metadata": map[string]any{"labels": runnerJobPodLabels(runner, forge)}}
+		if runner.Spec.Agent != nil {
+			tmpl["spec"] = agentPodTemplate(runner)
+		}
+		out.Kubernetes = &runnerConfigKubernetes{PodTemplate: tmpl}
+	}
+	if runner.Spec.Agent != nil {
+		out.Runner.Timeout = (time.Duration(agentJobTimeoutMinutes(runner)) * time.Minute).String()
+		// The egress policy names the cache server's port, so it can't be
+		// the random one gitea-runner picks.
+		if agentCacheOn(runner) {
+			if out.Cache == nil {
+				out.Cache = &runnerConfigCache{}
+			}
+			out.Cache.Port = new(agentCachePortOf(runner))
+		}
 	}
 	b, err := yaml.Marshal(out)
 	if err != nil {

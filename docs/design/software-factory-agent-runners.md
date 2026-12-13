@@ -26,12 +26,10 @@ spec:
     runtimeClassName: gvisor
     maxDurationMinutes: 60
     egress:
-      modelGateway:
-        service: {name: agentgateway, namespace: ai}
-        port: 8080
+      modelGateway: {name: agentgateway, namespace: ai, port: 8080}
       fqdns:
-      - {name: proxy.golang.org}
-      - {pattern: "*.npmjs.org"}
+      - {host: proxy.golang.org}
+      - {host: "*.npmjs.org"}
       cidrs: []
 ```
 
@@ -131,17 +129,12 @@ type RunnerAgentEgress struct {
 
 // EgressFQDN is a host, or a pattern of hosts, and the ports allowed to
 // it.
-// +kubebuilder:validation:XValidation:rule="has(self.name) != has(self.pattern)",message="set one of name and pattern"
 type EgressFQDN struct {
-    // name is an exact host name, such as proxy.golang.org.
+    // host is a host name, such as proxy.golang.org, or a pattern with "*"
+    // wildcards, such as "*.npmjs.org".
     // +kubebuilder:validation:MaxLength=253
-    // +optional
-    Name string `json:"name,omitempty"`
-
-    // pattern is a host name with "*" wildcards, such as "*.npmjs.org".
-    // +kubebuilder:validation:MaxLength=253
-    // +optional
-    Pattern string `json:"pattern,omitempty"`
+    // +required
+    Host string `json:"host"`
 
     // ports allowed to the host. Defaults to 443.
     // +listType=set
@@ -152,12 +145,13 @@ type EgressFQDN struct {
 
 // ServicePortRef is a port of a Service, in any namespace.
 type ServicePortRef struct {
-    // service is the Service. Its namespace defaults to the Runner's.
+    // name of the Service.
     // +required
-    Service NamespacedName `json:"service"`
+    Name string `json:"name"`
+    // namespace of the Service. Defaults to the Runner's.
+    // +optional
+    Namespace string `json:"namespace,omitempty"`
     // port is the Service's port number.
-    // +kubebuilder:validation:Minimum=1
-    // +kubebuilder:validation:Maximum=65535
     // +required
     Port int32 `json:"port"`
     // scheme of the URL job pods get. Defaults to http.
@@ -167,7 +161,7 @@ type ServicePortRef struct {
 }
 ```
 
-`NamespacedName` uses the existing ref types in `refs.go`, if one fits, or else a new two-field struct.
+An `EgressFQDN` is one required `host` rather than exclusive `name` and `pattern` fields, which kube-api-linter rejects: a `*` makes it a pattern.
 
 ### Conditions
 

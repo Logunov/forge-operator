@@ -239,7 +239,8 @@ func (r *RunnerReconciler) reconcileEphemeral(ctx context.Context, runner *hyper
 		return notReady("RootlessUnsupported", "Ephemeral runners on Forgejo run forgejo-runner, which has no rootless image", 0)
 	case f.forgejo && kubernetesBackend(runner):
 		return notReady("KubernetesBackendUnsupported",
-			"Ephemeral runners on Forgejo run forgejo-runner, which has no Kubernetes backend", 0)
+			"Ephemeral runners on Forgejo run forgejo-runner, which has no Kubernetes backend; use mode Persistent, "+
+				"whose runners are gitea-runner and start a pod per job", 0)
 	}
 
 	if err := r.upsertEphemeralObjects(ctx, runner, m, f); err != nil {
