@@ -50,6 +50,8 @@ _Appears in:_
 | `scopes` _string array_ | scopes of the token, such as write:repository, read:package or all.<br />A token's scopes can't be edited, so changing them replaces the<br />token. |  | MaxItems: 32 <br />MinItems: 1 <br />items:MaxLength: 64 <br />items:Pattern: `^(all\|(read\|write):[a-z_]+)$` <br />Required: \{\} <br /> |
 | `secretName` _string_ | secretName is the Secret the token is written to, under the key<br />"token", with the username under "username". The Secret belongs to<br />the User. Defaults to "<user>-<name>-token". Deleting the Secret<br />replaces the token with a new one. |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
 | `repositories` _string array_ | repositories limits the token to these repositories, each<br />"owner/name": it can't reach private repositories outside the list,<br />and can only read public ones. Only Forgejo v15 and later can limit<br />a token this way:<br />on Gitea, or older Forgejo, the token isn't created, one created<br />before is revoked, and the User reports TokenRepositoriesUnsupported.<br />A limited token can only have the read:issue, write:issue,<br />read:repository and write:repository scopes. Changing the list<br />replaces the token. |  | MaxItems: 64 <br />items:MaxLength: 201 <br />items:Pattern: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` <br />Optional: \{\} <br /> |
+| `rotateAfterHours` _integer_ | rotateAfterHours replaces the token with a new one once it is this<br />old. The Secret is updated in place, and the old token stays valid<br />for gracePeriodMinutes more. The token's name in the forge gets the<br />Unix time it was created as a suffix, such as agent-1796572800.<br />Unset never rotates. |  | Maximum: 8760 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `gracePeriodMinutes` _integer_ | gracePeriodMinutes is how long a replaced token stays valid, so that<br />jobs and pods holding it can finish: set it longer than the longest<br />job that uses the token. It applies when the token is rotated or its<br />scopes or repositories change, but not when its Secret is deleted,<br />which revokes the token at once. Defaults to 60 with<br />rotateAfterHours; without either, a replaced token is revoked at<br />once. Like rotateAfterHours, it gives the token's name in the forge<br />a time suffix. |  | Maximum: 10080 <br />Minimum: 0 <br />Optional: \{\} <br /> |
 
 
 #### AccessTokenStatus
@@ -70,6 +72,8 @@ _Appears in:_
 | `secretName` _string_ | secretName is the Secret the token was written to. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
 | `scopes` _string array_ | scopes the token was created with. |  | MaxItems: 32 <br />items:MaxLength: 64 <br />Optional: \{\} <br /> |
 | `repositories` _string array_ | repositories the token is limited to, if any. |  | MaxItems: 64 <br />items:MaxLength: 201 <br />Optional: \{\} <br /> |
+| `createdAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | createdAt is when the token in the Secret was created, where the<br />operator knows it. |  | Optional: \{\} <br /> |
+| `rotatesAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | rotatesAt is when the token will next be replaced, for tokens with<br />rotateAfterHours. |  | Optional: \{\} <br /> |
 
 
 #### ActionsSecret

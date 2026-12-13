@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	g "code.gitea.io/sdk/gitea"
 	hclient "hyperspike.io/forge-operator/internal/client"
@@ -46,6 +47,8 @@ type UserReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
 	Recorder events.EventRecorder
+	// Now, when set, replaces time.Now for token rotation, for tests.
+	Now func() time.Time
 }
 
 // userSync is one reconcile of a User, with the API client for its Gitea
@@ -64,6 +67,9 @@ type userSync struct {
 	// missing is what the forge lacks for the spec, which makes the User
 	// not Ready without an error.
 	missing *missingCapability
+	// wake is when a token needs rotating, or a replaced one revoking;
+	// zero for never. Nothing to watch changes then.
+	wake time.Time
 }
 
 const userFinalizer = "user.hyperspike.io/finalizer"
@@ -149,6 +155,13 @@ func (r *UserReconciler) reconcileUser(ctx context.Context, user *hyperv1.User) 
 	// doesn't hold back the import of other forge accounts.
 	err = s.syncUserSettings(ctx, user)
 	res := s.markSynced(user, err)
+	if !s.wake.IsZero() {
+		// A second late, so the token is due when the sync runs.
+		after := max(s.wake.Sub(s.clock())+time.Second, time.Second)
+		if res.RequeueAfter == 0 || after < res.RequeueAfter {
+			res.RequeueAfter = after
+		}
+	}
 	return res, errors.Join(err, s.importUsers(ctx, user))
 }
 

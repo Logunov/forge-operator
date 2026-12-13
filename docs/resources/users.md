@@ -79,13 +79,53 @@ kubectl get secret ci-bot-ci-token -o jsonpath='{.data.token}' | base64 -d
   `admin`, `issue`, `misc`, `notification`, `organization`, `package`,
   `repository` or `user`, as your forge version offers them.
 - Deleting the Secret, or changing the token's scopes, replaces the token
-  and revokes the old one: rotate a token by deleting its Secret.
+  and revokes the old one at once: revoke a token that leaked by deleting
+  its Secret. To replace tokens on a schedule, see
+  [rotation](#rotating-a-token).
 - Dropping a token from the list, or deleting the `User`, revokes it.
 - The forge only creates tokens for a user signing in with its own
   password, so the operator signs in with the password from
   `spec.password`. Tokens fail if that password was changed in the forge,
   and a `User` with a `sourceId` can't have tokens. A [bot](#bots)'s
   tokens are minted by the forge's admin instead.
+
+### Rotating a token
+
+`rotateAfterHours` replaces a token with a new one once it is that old,
+and `gracePeriodMinutes` keeps the token it replaced valid for a while
+longer, so that jobs and pods holding it can finish:
+
+```yaml
+  tokens:
+  - name: agent
+    scopes: [write:repository, write:issue]
+    rotateAfterHours: 24
+    gracePeriodMinutes: 90   # defaults to 60 with rotateAfterHours
+```
+
+- The new token is written to the same Secret, in place. The old one is
+  revoked `gracePeriodMinutes` after it was replaced.
+- The grace period also applies when the token's scopes or repositories
+  change. `gracePeriodMinutes` on its own, without `rotateAfterHours`,
+  gives that grace period to a token that doesn't rotate.
+- Deleting the Secret still revokes every token at once, with no grace
+  period, since that is how you say a token leaked.
+- These tokens' names in the forge end in the Unix time they were created,
+  such as `agent-1796572800`, so that a new token can exist beside the one
+  it replaces. Turning rotation on replaces a token created before.
+- `status.tokens[]` shows `createdAt` and `rotatesAt`.
+
+Pick `gracePeriodMinutes` for how the token is used:
+
+- **Actions secrets** that reference the Secret (`actions.secrets` on a
+  [Repo, Org or User](actions.md)) are rewritten as soon as it changes.
+  Jobs that started before hold the old token, so set the grace period
+  longer than your longest job.
+- **Mounted Secrets** pick up the new token within the kubelet's sync
+  period, about a minute.
+- **Environment variables** keep the old token until the pod restarts.
+  Restart those pods within the grace period, or roll them on a hash of
+  the Secret.
 
 ### Limiting a token to repositories
 

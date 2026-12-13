@@ -115,6 +115,7 @@ type UserSpec struct {
 }
 
 // AccessToken is a forge access token for a user, written to a Secret.
+// +kubebuilder:validation:XValidation:rule="!has(self.rotateAfterHours) || !has(self.gracePeriodMinutes) || self.gracePeriodMinutes < self.rotateAfterHours * 60",message="gracePeriodMinutes must be shorter than rotateAfterHours"
 // +kubebuilder:validation:XValidation:rule="!has(self.repositories) || size(self.repositories) == 0 || self.scopes.all(s, s in ['read:issue', 'write:issue', 'read:repository', 'write:repository'])",message="a token limited to repositories can only have issue and repository scopes"
 type AccessToken struct {
 	// name of the token in the forge, unique for the user.
@@ -159,6 +160,29 @@ type AccessToken struct {
 	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`
 	// +optional
 	Repositories []string `json:"repositories,omitempty"`
+
+	// rotateAfterHours replaces the token with a new one once it is this
+	// old. The Secret is updated in place, and the old token stays valid
+	// for gracePeriodMinutes more. The token's name in the forge gets the
+	// Unix time it was created as a suffix, such as agent-1796572800.
+	// Unset never rotates.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=8760
+	// +optional
+	RotateAfterHours *int32 `json:"rotateAfterHours,omitempty"`
+
+	// gracePeriodMinutes is how long a replaced token stays valid, so that
+	// jobs and pods holding it can finish: set it longer than the longest
+	// job that uses the token. It applies when the token is rotated or its
+	// scopes or repositories change, but not when its Secret is deleted,
+	// which revokes the token at once. Defaults to 60 with
+	// rotateAfterHours; without either, a replaced token is revoked at
+	// once. Like rotateAfterHours, it gives the token's name in the forge
+	// a time suffix.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=10080
+	// +optional
+	GracePeriodMinutes *int32 `json:"gracePeriodMinutes,omitempty"`
 }
 
 // AccessTokenStatus is an access token the operator created.
@@ -190,6 +214,16 @@ type AccessTokenStatus struct {
 	// +kubebuilder:validation:items:MaxLength=201
 	// +optional
 	Repositories []string `json:"repositories,omitempty"`
+
+	// createdAt is when the token in the Secret was created, where the
+	// operator knows it.
+	// +optional
+	CreatedAt *metav1.Time `json:"createdAt,omitempty"`
+
+	// rotatesAt is when the token will next be replaced, for tokens with
+	// rotateAfterHours.
+	// +optional
+	RotatesAt *metav1.Time `json:"rotatesAt,omitempty"`
 }
 
 // UserStatus is the observed state of a User.

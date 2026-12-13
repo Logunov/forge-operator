@@ -36,6 +36,9 @@ import (
 // writeRepository is the scope that lets a token push.
 const writeRepository = "write:repository"
 
+// botToken is the name of a bot's token in the tests.
+const botToken = "agent"
+
 var _ = Describe("User tokens limited to repositories", func() {
 	ctx := context.Background()
 	const (
