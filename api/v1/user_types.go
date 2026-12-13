@@ -115,6 +115,7 @@ type UserSpec struct {
 }
 
 // AccessToken is a forge access token for a user, written to a Secret.
+// +kubebuilder:validation:XValidation:rule="!has(self.repositories) || size(self.repositories) == 0 || self.scopes.all(s, s in ['read:issue', 'write:issue', 'read:repository', 'write:repository'])",message="a token limited to repositories can only have issue and repository scopes"
 type AccessToken struct {
 	// name of the token in the forge, unique for the user.
 	// +kubebuilder:validation:MinLength=1
@@ -142,6 +143,22 @@ type AccessToken struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +optional
 	SecretName string `json:"secretName,omitempty"`
+
+	// repositories limits the token to these repositories, each
+	// "owner/name": it can't reach private repositories outside the list,
+	// and can only read public ones. Only Forgejo v15 and later can limit
+	// a token this way:
+	// on Gitea, or older Forgejo, the token isn't created, one created
+	// before is revoked, and the User reports TokenRepositoriesUnsupported.
+	// A limited token can only have the read:issue, write:issue,
+	// read:repository and write:repository scopes. Changing the list
+	// replaces the token.
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=201
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`
+	// +optional
+	Repositories []string `json:"repositories,omitempty"`
 }
 
 // AccessTokenStatus is an access token the operator created.
@@ -166,6 +183,13 @@ type AccessTokenStatus struct {
 	// +kubebuilder:validation:items:MaxLength=64
 	// +optional
 	Scopes []string `json:"scopes,omitempty"`
+
+	// repositories the token is limited to, if any.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=201
+	// +optional
+	Repositories []string `json:"repositories,omitempty"`
 }
 
 // UserStatus is the observed state of a User.

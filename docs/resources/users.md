@@ -87,6 +87,30 @@ kubectl get secret ci-bot-ci-token -o jsonpath='{.data.token}' | base64 -d
   and a `User` with a `sourceId` can't have tokens. A [bot](#bots)'s
   tokens are minted by the forge's admin instead.
 
+### Limiting a token to repositories
+
+On Forgejo 15 and later, `repositories` limits a token to the
+repositories it names:
+
+```yaml
+  tokens:
+  - name: agent
+    scopes: [write:repository, write:issue]
+    repositories: [platform/api, platform/web]
+```
+
+- The token can then only have the `read:issue`, `write:issue`,
+  `read:repository` and `write:repository` scopes, as Forgejo requires.
+- It can't reach private repositories outside the list, and can only
+  read public ones, as anyone can.
+- Changing the list replaces the token.
+- Gitea, and Forgejo before 15, can't limit a token this way. There the
+  token isn't created, a token of that name made before `repositories`
+  was added is revoked with its Secret, and `Ready` is False with
+  `TokenRepositoriesUnsupported`, naming the token. The User's other
+  tokens are still created. On Gitea, narrow what a [bot](#bots) can
+  reach by what it is given access to instead.
+
 ## Bots
 
 `bot: true` makes an account for a program, such as an AI agent or a CI
@@ -122,7 +146,10 @@ spec:
   upgraded to a release that can mint them.
 - **It's a restricted user.** It sees only the orgs, teams and
   repositories it is given, even public ones. Give it access to each
-  repository it needs, as a collaborator or through a team. Both forges
+  repository it needs, as a collaborator or through a team without
+  "all repositories", and never through an org's Owners team. On Gitea,
+  where a token can't be [limited to repositories](#limiting-a-token-to-repositories),
+  this is what narrows its tokens. Both forges
   also always ask for approval before running the workflows of a
   restricted user's pull requests from a fork, however many have been
   merged.
@@ -172,5 +199,6 @@ False the reason says why: `GiteaNotFound`, `GiteaNotReady` (the instance
 is starting), `AdminPasswordRequired` (a bot's tokens on a Gitea, or a
 Forgejo before 16, reached through a connection; if another error happens
 too, its message is added), `AccountExists` (a bot's name is taken by an
-account it didn't create), or `SyncFailed` with the forge's error. `status.tokens` lists
+account it didn't create), `TokenRepositoriesUnsupported` (a token has
+`repositories`, which the forge can't do), or `SyncFailed` with the forge's error. `status.tokens` lists
 the tokens the operator created and where they were written.

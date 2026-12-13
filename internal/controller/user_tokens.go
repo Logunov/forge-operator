@@ -40,9 +40,14 @@ import (
 // token is recognised from its Secret even when the User's status lags
 // behind, as it does while a status write is retried.
 const (
-	tokenIDAnnotation     = "hyperspike.io/token-id"
-	tokenScopesAnnotation = "hyperspike.io/token-scopes"
+	tokenIDAnnotation           = "hyperspike.io/token-id"
+	tokenScopesAnnotation       = "hyperspike.io/token-scopes"
+	tokenRepositoriesAnnotation = "hyperspike.io/token-repositories"
 )
+
+// reasonTokenRepositoriesUnsupported: a token is limited to repositories,
+// which the forge can't do.
+const reasonTokenRepositoriesUnsupported = "TokenRepositoriesUnsupported"
 
 // tokenSecretName is the Secret an access token is written to.
 func tokenSecretName(user *hyperv1.User, t *hyperv1.AccessToken) string {
@@ -68,24 +73,15 @@ func (r *UserReconciler) existingPassword(ctx context.Context, user *hyperv1.Use
 	return string(pw), nil
 }
 
-// asUser returns a client signed in as the user, which the forge requires
-// for access tokens.
-func (r *userSync) asUser(ctx context.Context, user *hyperv1.User) (*g.Client, error) {
-	pw, err := r.existingPassword(ctx, user)
-	if err != nil {
-		return nil, err
-	}
-	return r.h.AsUser(ctx, user.Name, pw)
-}
-
 // heldToken is the forge token a token Secret holds.
 type heldToken struct {
 	// ok is set when the Secret exists and holds a token.
 	ok bool
-	// id and scopes are what the Secret's annotations record; id is 0 when
-	// they record nothing.
+	// id, scopes and repos are what the Secret's annotations record; id is
+	// 0 when they record nothing.
 	id     int64
 	scopes []string
+	repos  []string
 }
 
 // tokenSecret reads a token Secret, reporting the token it holds. One that
@@ -108,6 +104,9 @@ func (r *UserReconciler) tokenSecret(ctx context.Context, user *hyperv1.User, na
 		held.id = id
 		if s := secret.Annotations[tokenScopesAnnotation]; s != "" {
 			held.scopes = strings.Split(s, ",")
+		}
+		if s := secret.Annotations[tokenRepositoriesAnnotation]; s != "" {
+			held.repos = strings.Split(s, ",")
 		}
 	}
 	return held, nil
@@ -150,12 +149,27 @@ func (r *userSync) syncTokens(ctx context.Context, user *hyperv1.User) error {
 		return err
 	}
 
+	limited, err := r.repoLimitedTokens(user)
+	if err != nil {
+		return err
+	}
+
 	var errs []error
+	var unsupported []string
 	dup := duplicateTokenSecrets(user)
 	for i := range user.Spec.Tokens {
 		t := &user.Spec.Tokens[i]
 		if name := tokenSecretName(user, t); dup[name] {
 			errs = append(errs, fmt.Errorf("access token %s: secret %s is also another token's", t.Name, name))
+			continue
+		}
+		if len(t.Repositories) > 0 && !limited {
+			// A broader token than the spec allows would fail open, so one
+			// created before repositories were added goes.
+			unsupported = append(unsupported, t.Name)
+			if err := r.dropToken(ctx, h, user, t, existing); err != nil {
+				errs = append(errs, fmt.Errorf("access token %s: %w", t.Name, err))
+			}
 			continue
 		}
 		if err := r.syncToken(ctx, h, user, t, existing); err != nil {
@@ -175,7 +189,52 @@ func (r *userSync) syncTokens(ctx context.Context, user *hyperv1.User) error {
 	if len(user.Status.Tokens) == 0 {
 		user.Status.Tokens = nil
 	}
+	if len(unsupported) > 0 && r.missing == nil {
+		r.missing = &missingCapability{reason: reasonTokenRepositoriesUnsupported, message: fmt.Sprintf(
+			"the forge can't limit a token to repositories, which needs Forgejo 15 or later, so these tokens "+
+				"aren't created: %s", strings.Join(unsupported, ", "))}
+	}
 	return errors.Join(errs...)
+}
+
+// repoLimitedTokens reports whether the forge can limit a token to
+// repositories, asking it only when one of the user's tokens is.
+func (r *userSync) repoLimitedTokens(user *hyperv1.User) (bool, error) {
+	if !slices.ContainsFunc(user.Spec.Tokens, func(t hyperv1.AccessToken) bool { return len(t.Repositories) > 0 }) {
+		return true, nil
+	}
+	f, err := r.forgeInfo()
+	if err != nil {
+		return false, err
+	}
+	return f.repoLimitedTokens, nil
+}
+
+// dropToken revokes a spec token the forge can't create as asked, with its
+// Secret, and forgets it.
+func (r *userSync) dropToken(ctx context.Context, h tokenAPI, user *hyperv1.User, t *hyperv1.AccessToken,
+	existing map[string]*g.AccessToken) error {
+	st := hyperv1.AccessTokenStatus{Name: t.Name, SecretName: tokenSecretName(user, t)}
+	i := slices.IndexFunc(user.Status.Tokens, func(s hyperv1.AccessTokenStatus) bool { return s.Name == t.Name })
+	if i >= 0 {
+		st = user.Status.Tokens[i]
+	}
+	// Whatever token has the name is the one the operator made, as
+	// syncToken also assumes when it replaces one.
+	st.ID = 0
+	if err := r.revokeToken(ctx, h, user, st, existing); err != nil {
+		return err
+	}
+	if st.SecretName != tokenSecretName(user, t) {
+		if err := r.deleteTokenSecret(ctx, user, tokenSecretName(user, t)); err != nil {
+			return err
+		}
+	}
+	delete(existing, t.Name)
+	if i >= 0 {
+		user.Status.Tokens = slices.Delete(user.Status.Tokens, i, i+1)
+	}
+	return nil
 }
 
 func (r *userSync) syncToken(ctx context.Context, h tokenAPI, user *hyperv1.User, t *hyperv1.AccessToken,
@@ -194,8 +253,8 @@ func (r *userSync) syncToken(ctx context.Context, h tokenAPI, user *hyperv1.User
 	if held.ok && forge != nil {
 		// The Secret records the token it holds, so it is trusted over a
 		// status that may not have caught up with the last write.
-		if held.id == forge.ID && sameSet(held.scopes, t.Scopes) {
-			entry := hyperv1.AccessTokenStatus{Name: t.Name, ID: forge.ID, SecretName: secretName, Scopes: slices.Clone(t.Scopes)}
+		if held.id == forge.ID && sameSet(held.scopes, t.Scopes) && sameSet(held.repos, t.Repositories) {
+			entry := tokenStatus(t, forge.ID, secretName)
 			if st == nil {
 				user.Status.Tokens = append(user.Status.Tokens, entry)
 				return nil
@@ -209,7 +268,7 @@ func (r *userSync) syncToken(ctx context.Context, h tokenAPI, user *hyperv1.User
 			return nil
 		}
 		// A Secret written before the annotations existed.
-		if held.id == 0 && st != nil && forge.ID == st.ID &&
+		if held.id == 0 && st != nil && forge.ID == st.ID && len(t.Repositories) == 0 &&
 			st.SecretName == secretName && sameSet(st.Scopes, t.Scopes) {
 			return nil
 		}
@@ -221,11 +280,11 @@ func (r *userSync) syncToken(ctx context.Context, h tokenAPI, user *hyperv1.User
 		}
 		delete(existing, t.Name)
 	}
-	created, err := h.create(ctx, t.Name, t.Scopes)
+	created, err := h.create(ctx, t.Name, t.Scopes, t.Repositories)
 	if err != nil {
 		return fmt.Errorf("creating: %w", err)
 	}
-	if err := r.writeTokenSecret(ctx, user, secretName, created, t.Scopes); err != nil {
+	if err := r.writeTokenSecret(ctx, user, secretName, created, t); err != nil {
 		// The token can't be shown again; don't leave it behind.
 		_ = h.remove(ctx, created.ID)
 		return fmt.Errorf("writing secret %s: %w", secretName, err)
@@ -237,7 +296,7 @@ func (r *userSync) syncToken(ctx context.Context, h tokenAPI, user *hyperv1.User
 			return err
 		}
 	}
-	entry := hyperv1.AccessTokenStatus{Name: t.Name, ID: created.ID, SecretName: secretName, Scopes: slices.Clone(t.Scopes)}
+	entry := tokenStatus(t, created.ID, secretName)
 	if st != nil {
 		*st = entry
 	} else {
@@ -246,8 +305,15 @@ func (r *userSync) syncToken(ctx context.Context, h tokenAPI, user *hyperv1.User
 	return nil
 }
 
+// tokenStatus is the status of spec token t, created as id and written to
+// secretName.
+func tokenStatus(t *hyperv1.AccessToken, id int64, secretName string) hyperv1.AccessTokenStatus {
+	return hyperv1.AccessTokenStatus{Name: t.Name, ID: id, SecretName: secretName,
+		Scopes: slices.Clone(t.Scopes), Repositories: slices.Clone(t.Repositories)}
+}
+
 func (r *UserReconciler) writeTokenSecret(ctx context.Context, user *hyperv1.User, name string,
-	token *g.AccessToken, scopes []string) error {
+	token *g.AccessToken, t *hyperv1.AccessToken) error {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: user.Namespace}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		if secret.CreationTimestamp.IsZero() {
@@ -259,7 +325,12 @@ func (r *UserReconciler) writeTokenSecret(ctx context.Context, user *hyperv1.Use
 			secret.Annotations = map[string]string{}
 		}
 		secret.Annotations[tokenIDAnnotation] = strconv.FormatInt(token.ID, 10)
-		secret.Annotations[tokenScopesAnnotation] = strings.Join(scopes, ",")
+		secret.Annotations[tokenScopesAnnotation] = strings.Join(t.Scopes, ",")
+		if len(t.Repositories) > 0 {
+			secret.Annotations[tokenRepositoriesAnnotation] = strings.Join(t.Repositories, ",")
+		} else {
+			delete(secret.Annotations, tokenRepositoriesAnnotation)
+		}
 		secret.Type = corev1.SecretTypeOpaque
 		secret.Data = map[string][]byte{"token": []byte(token.Token), "username": []byte(user.Name)}
 		return controllerutil.SetControllerReference(user, secret, r.Scheme)
