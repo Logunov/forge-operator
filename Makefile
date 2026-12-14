@@ -429,7 +429,10 @@ quickstart-gcp: hack/gcp/kubeconfig ## Set an EKS cluster for development
 
 .PHONY: install
 install: manifests kustomize ## Install CRDs into the K8s cluster specified in ~/.kube/config.
-	$(KUSTOMIZE) build config/crd | $(KUBECTL) apply -f -
+	@# Server-side: the Forge CRDs are too big for client-side apply's
+	@# last-applied annotation (256 KiB). Forced, since the manager applies
+	@# them too, as another field manager.
+	$(KUSTOMIZE) build config/crd | $(KUBECTL) apply --server-side --force-conflicts -f -
 
 .PHONY: uninstall
 uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
