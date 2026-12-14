@@ -39,12 +39,10 @@ register instance-wide; a `Runner` with `spec.org` uses the org's.
 - **Secrets** are read from the namespace of the resource holding the
   connection. Each resource that connects needs its own copy, or put them
   in one namespace.
-- **The token** belongs to a site administrator: the operator creates
-  users, acts as them through the `Sudo` header for their Actions secrets,
-  and mints runner registration tokens. Give it the `write:admin`,
-  `write:organization`, `write:repository` and `write:user` scopes, or
-  `all`. The token Secret is watched, so rotating the token in place
-  applies at once.
+- **The token** needs only what the resources using it do; see
+  [What the token needs](#what-the-token-needs). A site administrator's
+  token with `all` covers everything. The token Secret is watched, so
+  rotating the token in place applies at once.
 - **Reachability.** The operator must reach the URL. A `Runner`'s pods
   register at the same URL, so it must work from them too. While the forge
   can't be reached, or the CA Secret is missing, `Ready` is False with the
@@ -54,6 +52,25 @@ register instance-wide; a `Runner` with `spec.org` uses the org's.
   back, and a resource deleted meanwhile is released without removing what
   it made in the forge. That keeps a namespace being deleted, which takes
   the Secret with it, from being held by the resources' finalizers.
+
+## What the token needs
+
+Each resource reads its own connection's token, so an org's resources can
+run on an org owner's token in their namespace while `User`s use a site
+administrator's in another.
+
+| Resource | Account | Scopes |
+|---|---|---|
+| `Org`, and `Repo`, `MigrateRepo` and `Runner` (with `spec.org`) in it | an owner of the org, or for an org that doesn't exist yet, a user allowed to create orgs (who becomes its owner) | `write:organization`, `write:repository` |
+| `Repo` or `MigrateRepo` owned by a `User` | site administrator | `write:admin`, `write:repository` |
+| `User` | site administrator | `write:admin`, `write:user`, plus `write:organization` to leave orgs when it is deleted |
+| `Runner` with `spec.instance` (instance-wide) | site administrator | `write:admin` |
+| `OAuthApp` | the user the application belongs to | `write:user` |
+
+An org owner's token can't manage `User`s: creating the account fails with
+the forge's 403, and so does releasing it, which lists the user's orgs
+(`read:user`). Point a `User` at a site administrator's token, and don't
+reuse the org's connection for it.
 
 ## What isn't available
 

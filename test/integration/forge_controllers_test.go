@@ -798,6 +798,81 @@ var _ = Describe("Forge controllers", func() {
 					mustDelete(ctx, users, &hyperv1.User{}, key(connUser))
 				})
 
+				// An org's resources never call an /admin/ endpoint, so an org
+				// owner's token without write:admin or write:user is enough
+				// for them; a User still needs a site admin's.
+				It("manages an org, its repos and runners with an org owner's token", func() {
+					const (
+						owner      = "org-owner"
+						ownerToken = "org-owner-token"
+						ownedOrg   = "owned-org"
+						ownedRepo  = "owned-repo"
+						ownedRunrs = "owned-runners"
+					)
+					_, err := f.admin(ctx, "user", "create", "--username", owner, "--password", forgeAdminPW,
+						"--email", owner+"@example.com", "--must-change-password=false")
+					Expect(err).NotTo(HaveOccurred())
+					out, err := f.admin(ctx, "user", "generate-access-token", "--username", owner,
+						"--token-name", "operator", "--scopes", "write:organization,write:repository", "--raw")
+					Expect(err).NotTo(HaveOccurred())
+					Expect(k8sClient.Create(ctx, &corev1.Secret{
+						ObjectMeta: metav1.ObjectMeta{Name: ownerToken, Namespace: ns},
+						Data:       map[string][]byte{adminTokenKey: []byte(lastLine(out))},
+					})).To(Succeed())
+					inst := conn()
+					inst.Connection.TokenSecretRef.Name = ownerToken
+
+					Expect(k8sClient.Create(ctx, &hyperv1.Org{
+						ObjectMeta: metav1.ObjectMeta{Name: ownedOrg, Namespace: ns},
+						Spec: hyperv1.OrgSpec{Instance: inst, Teams: []hyperv1.Team{{
+							Name: "devs", Permission: "write", IncludeAllRepos: true,
+						}}},
+					})).To(Succeed())
+					mustReconcile(ctx, orgs, key(ownedOrg))
+					Expect(teamID(api, ownedOrg, "devs")).NotTo(BeZero())
+
+					Expect(k8sClient.Create(ctx, &hyperv1.Repo{
+						ObjectMeta: metav1.ObjectMeta{Name: ownedRepo, Namespace: ns},
+						Spec:       hyperv1.RepoSpec{AutoInit: true, Org: &hyperv1.OrgRef{Name: ownedOrg}},
+					})).To(Succeed())
+					mustReconcile(ctx, repos, key(ownedRepo))
+					_, _, err = api.GetRepo(ownedOrg, ownedRepo)
+					Expect(err).NotTo(HaveOccurred())
+
+					Expect(k8sClient.Create(ctx, &hyperv1.Runner{
+						ObjectMeta: metav1.ObjectMeta{Name: ownedRunrs, Namespace: ns},
+						Spec:       hyperv1.RunnerSpec{Replicas: new(int32(1)), Org: &hyperv1.OrgRef{Name: ownedOrg}},
+					})).To(Succeed())
+					mustReconcile(ctx, runrs, key(ownedRunrs))
+					secret := &corev1.Secret{}
+					Expect(k8sClient.Get(ctx, key(ownedRunrs), secret)).To(Succeed())
+					Expect(secret.Data).To(HaveKeyWithValue(adminTokenKey, Not(BeEmpty())))
+
+					Expect(k8sClient.Create(ctx, &hyperv1.User{
+						ObjectMeta: metav1.ObjectMeta{Name: "not-mine", Namespace: ns},
+						Spec:       hyperv1.UserSpec{Email: "not-mine@example.com", Instance: inst},
+					})).To(Succeed())
+					_, err = users.Reconcile(ctx, ctrl.Request{NamespacedName: key("not-mine")})
+					Expect(err).To(HaveOccurred(), "a User needs a site admin's token")
+					_, _, err = api.GetUserInfo("not-mine")
+					Expect(err).To(HaveOccurred())
+
+					mustDelete(ctx, runrs, &hyperv1.Runner{}, key(ownedRunrs))
+					mustDelete(ctx, repos, &hyperv1.Repo{}, key(ownedRepo))
+					mustDelete(ctx, orgs, &hyperv1.Org{}, key(ownedOrg))
+					_, resp, err := api.GetOrg(ownedOrg)
+					Expect(err).To(HaveOccurred())
+					Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
+
+					// Releasing the User lists its orgs, which needs read:user
+					// too, so it is released through the admin's token.
+					u := &hyperv1.User{}
+					Expect(k8sClient.Get(ctx, key("not-mine"), u)).To(Succeed())
+					u.Spec.Instance = conn()
+					Expect(k8sClient.Update(ctx, u)).To(Succeed())
+					mustDelete(ctx, users, &hyperv1.User{}, key("not-mine"))
+				})
+
 				It("registers runners instance-wide through a connection", func() {
 					inst := conn()
 					Expect(k8sClient.Create(ctx, &hyperv1.Runner{
