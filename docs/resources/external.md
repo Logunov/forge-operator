@@ -30,6 +30,9 @@ spec:
       # caSecretRef:              # only for a privately signed certificate
       #   name: corp-git-ca
       #   key: ca.crt
+      # adminPasswordSecretRef:   # only for bot Users on Gitea or Forgejo before 16
+      #   name: corp-git-admin
+      #   key: password
 ```
 
 A `Repo` takes its instance from its owner, so a repository in this org
@@ -54,6 +57,16 @@ register instance-wide; a `Runner` with `spec.org` uses the org's.
   back, and a resource deleted meanwhile is released without removing what
   it made in the forge. That keeps a namespace being deleted, which takes
   the Secret with it, from being held by the resources' finalizers.
+- **Bots** (`User` with `bot: true`) need `adminPasswordSecretRef` on a
+  Gitea, or a Forgejo before 16. Those forges mint another user's tokens
+  only for an admin signed in with a password, so the operator signs in as
+  the account the token belongs to, with this password. Use a local admin
+  account kept for the operator, without two-factor authentication or
+  security keys, which Gitea refuses basic auth for, and make the token one
+  of its tokens. Without the field, or if the token's account isn't a site
+  admin, the bot's tokens aren't created and `Ready` is False with
+  `AdminPasswordRequired`. Forgejo 16 and later mints them with the token,
+  and doesn't read the password. The Secret is watched, as the token's is.
 
 ## What isn't available
 

@@ -366,6 +366,78 @@ var _ = Describe("User bots", func() {
 			Expect(ready.Message).To(SatisfyAll(ContainSubstring("boom"), ContainSubstring("through a connection")))
 		})
 
+		Context("through a connection with adminPasswordSecretRef", func() {
+			const pwSecret = "conn-admin-pw"
+			viaConnection := func() *hyperspikeiov1.User {
+				u := bot()
+				u.Spec.Instance = hyperspikeiov1.InstanceType{Connection: &hyperspikeiov1.GiteaConnection{
+					URL:            "https://bots.example.org",
+					TokenSecretRef: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "conn-token"}, Key: "admin-token"},
+					AdminPasswordSecretRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: pwSecret}, Key: PASSWORD},
+				}}
+				return u
+			}
+			BeforeEach(func() {
+				s := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: pwSecret, Namespace: DEFAULT},
+					Data:       map[string][]byte{PASSWORD: []byte("conn-pw")},
+				}
+				Expect(k8sClient.Create(ctx, s)).To(Succeed())
+				DeferCleanup(cleanup, ctx, s)
+			})
+
+			It("mints them signed in as the admin the connection's token belongs to", func() {
+				f := newFakeGitea(map[string]fakeResponse{
+					"GET /api/v1/user": {status: http.StatusOK, body: map[string]any{"login": "operator-admin", "is_admin": true}},
+				})
+				defer f.Close()
+				var gotUser, gotPW string
+				s := syncFor(f, gitea127, nil)
+				s.basic = func(user, pw string) forgeCaller {
+					gotUser, gotPW = user, pw
+					return f.caller()
+				}
+				api, err := s.tokensFor(ctx, viaConnection())
+				Expect(err).NotTo(HaveOccurred())
+				Expect(api.(adminTokens).path).To(Equal(userTokens))
+				Expect(gotUser).To(Equal("operator-admin"))
+				Expect(gotPW).To(Equal("conn-pw"))
+			})
+
+			It("reports AdminPasswordRequired when the token's account isn't a site admin", func() {
+				f := newFakeGitea(map[string]fakeResponse{
+					"GET /api/v1/user": {status: http.StatusOK, body: map[string]any{"login": "operator-admin", "is_admin": false}},
+				})
+				defer f.Close()
+				s := syncFor(f, gitea127, nil)
+				s.basic = func(string, string) forgeCaller {
+					Fail("signed in as an account that isn't an admin")
+					return nil
+				}
+				_, err := s.tokensFor(ctx, viaConnection())
+				var missing *missingCapability
+				Expect(errors.As(err, &missing)).To(BeTrue(), "got %v", err)
+				Expect(missing.reason).To(Equal(reasonAdminPasswordRequired))
+				Expect(missing.message).To(ContainSubstring("operator-admin"))
+			})
+
+			It("fails, to be retried, while the password Secret has no such key", func() {
+				f := newFakeGitea(nil)
+				defer f.Close()
+				u := viaConnection()
+				u.Spec.Instance.Connection.AdminPasswordSecretRef.Key = "nope"
+				_, err := syncFor(f, gitea127, nil).tokensFor(ctx, u)
+				Expect(err).To(MatchError(ContainSubstring("has no nope")))
+				var missing *missingCapability
+				Expect(errors.As(err, &missing)).To(BeFalse())
+			})
+
+			It("watches the password Secret", func() {
+				Expect(userSecretRefs(viaConnection())).To(ContainElement(pwSecret))
+			})
+		})
+
 		It("watches the admin Secret of a Forge the operator deploys only for a bot with tokens", func() {
 			u := bot()
 			Expect(botAdminSecretRefs(u)).To(BeEmpty())

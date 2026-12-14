@@ -73,7 +73,8 @@ Why these choices:
   `mode: Persistent`. On Forgejo 16 and later, a bot's
   tokens are minted with the admin token. Gitea uses the password in the
   `<forge>-admin` Secret instead, so a Gitea reached through
-  `instance.connection` can't have bots
+  `instance.connection` needs the connection's
+  [`adminPasswordSecretRef`](../resources/external.md) for bots
   ([`AdminPasswordRequired`](../resources/users.md#bots)).
 - **No forge-wide runners.** A runner registered to the whole forge
   (`spec.instance`, or one added by hand in the site administration) can

@@ -183,10 +183,12 @@ spec:
   as the admin with the password in the `<forge>-admin` Secret, and
   creates the tokens as soon as that Secret has one. A Gitea, or a
   Forgejo before 16, reached through [`instance.connection`](external.md)
-  has no such Secret, so a bot's tokens aren't created there, and `Ready`
-  is False with `AdminPasswordRequired`. The User asks the forge again every
-  hour, so its tokens are created without an edit if the forge is later
-  upgraded to a release that can mint them.
+  has no such Secret: the operator signs in as the admin the connection's
+  token belongs to, with the password from the connection's
+  `adminPasswordSecretRef`. Without it, a bot's tokens aren't created
+  there, and `Ready` is False with `AdminPasswordRequired`. The User asks
+  the forge again every hour, so its tokens are created without an edit if
+  the forge is later upgraded to a release that can mint them.
 - **It's a restricted user.** It sees only the orgs, teams and
   repositories it is given, even public ones. Give it access to each
   repository it needs, as a collaborator or through a team without
@@ -241,7 +243,8 @@ without calling it.
 `Ready` is True once the account exists and matches the spec. While it's
 False the reason says why: `GiteaNotFound`, `GiteaNotReady` (the instance
 is starting), `AdminPasswordRequired` (a bot's tokens on a Gitea, or a
-Forgejo before 16, reached through a connection; if another error happens
+Forgejo before 16, reached through a connection without
+`adminPasswordSecretRef`, or whose token isn't a site admin's; if another error happens
 too, its message is added), `AccountExists` (a bot's name is taken by an
 account it didn't create), `TokenRepositoriesUnsupported` (a token has
 `repositories`, which the forge can't do), or `SyncFailed` with the forge's error. `status.tokens` lists

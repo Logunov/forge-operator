@@ -52,6 +52,17 @@ type GiteaConnection struct {
 	// trusted.
 	// +optional
 	CASecretRef *corev1.SecretKeySelector `json:"caSecretRef,omitempty"`
+
+	// adminPasswordSecretRef is the key of a Secret holding the password
+	// of the site administrator that tokenSecretRef's token belongs to.
+	// Gitea, and Forgejo before v16, mint a bot User's tokens only for an
+	// admin signed in with a password, so without it a bot's tokens aren't
+	// created there and the User reports AdminPasswordRequired. The
+	// account must sign in with a local password and have no two-factor
+	// authentication or security keys enrolled: give the operator an admin
+	// account of its own. A change applies on the next reconcile.
+	// +optional
+	AdminPasswordSecretRef *corev1.SecretKeySelector `json:"adminPasswordSecretRef,omitempty"`
 }
 
 // UserRef refers to a User.
