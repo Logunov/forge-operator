@@ -148,6 +148,63 @@ type ForgeSpec struct {
 	// +optional
 	PriorityClassName string `json:"priorityClassName,omitempty"`
 
+	// hostAliases are added to the Gitea pod's /etc/hosts, e.g. for mirror
+	// or webhook hosts that DNS doesn't resolve.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	// +optional
+	HostAliases []corev1.HostAlias `json:"hostAliases,omitempty"`
+
+	// dnsPolicy of the Gitea pod. Defaults to ClusterFirst.
+	// +kubebuilder:validation:Enum=ClusterFirstWithHostNet;ClusterFirst;Default;None
+	// +optional
+	DNSPolicy corev1.DNSPolicy `json:"dnsPolicy,omitempty"`
+
+	// dnsConfig of the Gitea pod: nameservers, searches and options added
+	// to those dnsPolicy gives it, or all of them with dnsPolicy None.
+	// +optional
+	DNSConfig *corev1.PodDNSConfig `json:"dnsConfig,omitempty"`
+
+	// extraVolumes are added to the Gitea pod, for extraVolumeMounts,
+	// extraInitContainers and extraContainers. A name the operator uses for
+	// its own volumes is refused, and Ready is False with PodSpecInvalid.
+	// Secrets and ConfigMaps they mount aren't watched: the kubelet updates
+	// mounted ones in place, except through subPath, and the pod isn't
+	// rolled.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	ExtraVolumes []corev1.Volume `json:"extraVolumes,omitempty"`
+
+	// extraVolumeMounts are added to the forge container, e.g. to mount
+	// templates or assets under /data/gitea/custom. Each names a volume of
+	// the pod, usually one of extraVolumes. A mountPath the operator
+	// already mounts something at is refused, and Ready is False with
+	// PodSpecInvalid.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	ExtraVolumeMounts []corev1.VolumeMount `json:"extraVolumeMounts,omitempty"`
+
+	// extraInitContainers run after the operator's init containers, before
+	// the forge starts. One with restartPolicy Always is a sidecar. With
+	// rootless, one without a securityContext gets the restricted one the
+	// operator's containers have; one with its own must still meet the
+	// restricted Pod Security Standard. Their resources are their own:
+	// anvilResources doesn't apply. A name the operator uses is refused.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	ExtraInitContainers []corev1.Container `json:"extraInitContainers,omitempty"`
+
+	// extraContainers run beside the forge and anvil, such as a log
+	// shipper. securityContext and resources work as in
+	// extraInitContainers. A name the operator uses is refused.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	ExtraContainers []corev1.Container `json:"extraContainers,omitempty"`
+
 	// resources for the forge container, and for the migrate init container
 	// that runs the forge's binary. Unset, the containers have no requests
 	// or limits.

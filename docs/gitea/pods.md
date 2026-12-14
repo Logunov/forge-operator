@@ -56,6 +56,66 @@ spec:
 The data volume is `ReadWriteOnce`, so with zonal storage the pod stays in
 the zone its volume was created in.
 
+## DNS and host aliases
+
+```yaml
+spec:
+  hostAliases:               # added to /etc/hosts
+  - ip: 10.0.0.5
+    hostnames: [mirror.internal]
+  dnsPolicy: ClusterFirst    # the default
+  dnsConfig:
+    options:
+    - name: ndots
+      value: "2"
+```
+
+Use `hostAliases` for mirror, webhook or OAuth2 hosts that DNS doesn't
+resolve. With `dnsPolicy: None`, `dnsConfig` must list the nameservers, and
+the forge must still resolve the database and cache Services.
+
+## Extra volumes and containers
+
+For what the operator doesn't model, such as custom templates, branding, an
+extra CA bundle or a log shipper:
+
+```yaml
+spec:
+  extraVolumes:
+  - name: branding
+    configMap:
+      name: gitea-branding
+  extraVolumeMounts:         # on the forge container
+  - name: branding
+    mountPath: /data/gitea/custom/public/assets/img
+  extraInitContainers:       # after the operator's, before the forge starts
+  - name: fetch-theme
+    image: registry.example.com/theme:1
+  extraContainers:           # beside the forge and anvil
+  - name: shipper
+    image: fluent/fluent-bit:4.0
+```
+
+- **Collisions.** A volume or container named like one of the operator's,
+  a mount at a path the forge container already mounts something at, or a
+  mount of a volume the pod doesn't have is refused: `Ready` is False with
+  `PodSpecInvalid`, and the running pod is left as it is until the spec is
+  fixed. Mounting below one of the operator's paths, such as under
+  `/data/gitea/custom`, is fine.
+- **Secrets and ConfigMaps** in `extraVolumes` aren't watched. The kubelet
+  updates mounted ones in place within a minute or so, except through
+  `subPath`, but the pod isn't rolled, and the forge reads some files, such
+  as templates, only when it starts. Restart the pod, or change a
+  `podAnnotations` value, to pick up a change.
+- **Security.** With [`rootless`](#rootless), an extra container without a
+  `securityContext` gets the restricted one the operator's containers have.
+  One with its own must still meet the `restricted` Pod Security Standard,
+  and on OpenShift the `restricted-v2` SCC.
+- **Resources** are the containers' own: `anvilResources` doesn't apply.
+- **Network.** Extra containers share the pod's network. With a
+  [NetworkPolicy](security.md#networkpolicies), which restricts ingress
+  only, a port a sidecar listens on isn't reachable from outside the pod.
+
 ## Labels and annotations
 
 ```yaml
