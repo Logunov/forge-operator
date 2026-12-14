@@ -473,7 +473,16 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		hashed = append(hashed, map[string]string{"signing": configHash(stringData(signing.data))})
 	}
 	if err := r.upsertGiteaSts(ctx, gitea, configHash(hashed...), signing); err != nil {
-		return ctrl.Result{}, err
+		var invalid *podSpecInvalid
+		if !stderrors.As(err, &invalid) {
+			return ctrl.Result{}, err
+		}
+		// The running pod is left as it is until the spec is fixed.
+		if c := meta.FindStatusCondition(gitea.Status.Conditions, conditionReady); c == nil || c.Reason != reasonPodSpecInvalid {
+			r.Recorder.Eventf(gitea, nil, corev1.EventTypeWarning, reasonPodSpecInvalid, "Configure", "%s", invalid.msg)
+		}
+		markReady(gitea, false, reasonPodSpecInvalid, invalid.msg)
+		return ctrl.Result{}, nil
 	}
 	// The init scripts once lived in these Secrets; anvil's init
 	// subcommands replaced them. Delete them only now that the
@@ -2436,6 +2445,13 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 	applyPodOptions(gitea, &sts.Spec.Template, labels(gitea.Name))
 	if gitea.Spec.Rootless {
 		applyRestricted(&sts.Spec.Template.Spec, r.OpenShift)
+	}
+	claims := make([]string, 0, len(sts.Spec.VolumeClaimTemplates))
+	for _, c := range sts.Spec.VolumeClaimTemplates {
+		claims = append(claims, c.Name)
+	}
+	if err := applyExtras(gitea, &sts.Spec.Template.Spec, claims); err != nil {
+		return err
 	}
 	if cfgHash != "" {
 		if sts.Spec.Template.Annotations == nil {

@@ -230,12 +230,15 @@ func applyManagedAnnotations(obj metav1.Object, want map[string]string) {
 	annotations[managedAnnotationsKey] = strings.Join(keys, ",")
 }
 
-// applyScheduling copies the scheduling settings from the Gitea spec onto a
-// pod spec.
+// applyScheduling copies the scheduling and DNS settings from the Gitea spec
+// onto a pod spec.
 func applyScheduling(gitea *hyperv1.Forge, pod *corev1.PodSpec) {
 	pod.NodeSelector = gitea.Spec.NodeSelector
 	pod.Tolerations = gitea.Spec.Tolerations
 	pod.Affinity = gitea.Spec.Affinity
 	pod.TopologySpreadConstraints = gitea.Spec.TopologySpreadConstraints
 	pod.PriorityClassName = gitea.Spec.PriorityClassName
+	pod.HostAliases = gitea.Spec.HostAliases
+	pod.DNSPolicy = gitea.Spec.DNSPolicy
+	pod.DNSConfig = gitea.Spec.DNSConfig
 }

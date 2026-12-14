@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -336,6 +337,73 @@ var _ = Describe("Gitea SSH and scheduling", func() {
 			Expect(t.Labels).NotTo(HaveKey("team"))
 			Expect(containerNamed(t.Spec.Containers, Gitea).Resources.Limits).To(BeEmpty())
 		})
+
+		It("adds extra volumes, mounts, containers, host aliases and DNS settings", func() {
+			own := &corev1.SecurityContext{RunAsNonRoot: new(true), ReadOnlyRootFilesystem: new(false)}
+			update(func(g *hyperspikeiov1.Forge) {
+				g.Spec.Rootless = true
+				g.Spec.AnvilResources = &corev1.ResourceRequirements{
+					Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")},
+				}
+				g.Spec.ExtraVolumes = []corev1.Volume{{Name: "branding", VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "branding"}}}}}
+				g.Spec.ExtraVolumeMounts = []corev1.VolumeMount{{Name: "branding", MountPath: "/data/gitea/custom/public/assets"}}
+				g.Spec.ExtraInitContainers = []corev1.Container{{Name: "fetch-theme", Image: "busybox"}}
+				g.Spec.ExtraContainers = []corev1.Container{{Name: "shipper", Image: "fluent-bit", SecurityContext: own}}
+				g.Spec.HostAliases = []corev1.HostAlias{{IP: "10.0.0.5", Hostnames: []string{"mirror.internal"}}}
+				g.Spec.DNSPolicy = corev1.DNSNone
+				g.Spec.DNSConfig = &corev1.PodDNSConfig{Nameservers: []string{"10.0.0.53"}}
+			})
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
+
+			sts := live()
+			pod := sts.Spec.Template.Spec
+			Expect(pod.Volumes).To(ContainElement(HaveField("Name", "branding")))
+			Expect(containerNamed(pod.Containers, Gitea).VolumeMounts).To(
+				ContainElement(HaveField("MountPath", "/data/gitea/custom/public/assets")))
+			Expect(pod.InitContainers[len(pod.InitContainers)-1].Name).To(Equal("fetch-theme"), "extras run after the operator's")
+			theme := containerNamed(pod.InitContainers, "fetch-theme")
+			Expect(theme.SecurityContext.ReadOnlyRootFilesystem).To(HaveValue(BeTrue()), "rootless gives it the restricted context")
+			Expect(theme.Resources.Limits).To(BeEmpty(), "anvilResources isn't applied to extras")
+			shipper := containerNamed(pod.Containers, "shipper")
+			Expect(shipper).NotTo(BeNil())
+			Expect(shipper.SecurityContext.ReadOnlyRootFilesystem).To(HaveValue(BeFalse()), "its own context is kept")
+			Expect(pod.HostAliases).To(HaveLen(1))
+			Expect(pod.DNSPolicy).To(Equal(corev1.DNSNone))
+			Expect(pod.DNSConfig.Nameservers).To(ConsistOf("10.0.0.53"))
+
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
+			Expect(live().ResourceVersion).To(Equal(sts.ResourceVersion), "a second reconcile should not roll the pod")
+		})
+
+		DescribeTable("refuses extras that collide with the operator's",
+			func(change func(*hyperspikeiov1.Forge), want string) {
+				Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
+				before := live().ResourceVersion
+				update(change)
+				err := r.upsertGiteaSts(ctx, gitea, "", nil)
+				var invalid *podSpecInvalid
+				Expect(errors.As(err, &invalid)).To(BeTrue(), "got %v", err)
+				Expect(invalid.msg).To(ContainSubstring(want))
+				Expect(live().ResourceVersion).To(Equal(before), "the running StatefulSet is left alone")
+			},
+			Entry("a volume name", func(g *hyperspikeiov1.Forge) {
+				g.Spec.ExtraVolumes = []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+			}, `volume named "data"`),
+			Entry("a mount path", func(g *hyperspikeiov1.Forge) {
+				g.Spec.ExtraVolumes = []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+				g.Spec.ExtraVolumeMounts = []corev1.VolumeMount{{Name: "scratch", MountPath: "/data/"}}
+			}, "already mounts something at /data"),
+			Entry("a mount of a missing volume", func(g *hyperspikeiov1.Forge) {
+				g.Spec.ExtraVolumeMounts = []corev1.VolumeMount{{Name: "nope", MountPath: "/nope"}}
+			}, `no volume named "nope"`),
+			Entry("a container name", func(g *hyperspikeiov1.Forge) {
+				g.Spec.ExtraContainers = []corev1.Container{{Name: Gitea, Image: "busybox"}}
+			}, `container named "gitea"`),
+			Entry("an init container name", func(g *hyperspikeiov1.Forge) {
+				g.Spec.ExtraInitContainers = []corev1.Container{{Name: migrateContainer, Image: "busybox"}}
+			}, "already has a container named"),
+		)
 
 		It("drops spec.podAnnotations under hyperspike.io/", func() {
 			update(func(g *hyperspikeiov1.Forge) {
