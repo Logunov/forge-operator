@@ -413,11 +413,11 @@ func userSecretRefs(obj client.Object) []string {
 }
 
 // connectionSecretRefs lists the Secrets an instance's connection reads
-// its token and CA from, so a rotated token or a Secret created after the
-// resource applies straight away.
+// its token, CA and admin password from, so a rotated token or a Secret
+// created after the resource applies straight away.
 func connectionSecretRefs(instance hyperv1.InstanceType) []*corev1.SecretKeySelector {
 	if c := instance.Connection; c != nil {
-		return []*corev1.SecretKeySelector{&c.TokenSecretRef, c.CASecretRef}
+		return []*corev1.SecretKeySelector{&c.TokenSecretRef, c.CASecretRef, c.AdminPasswordSecretRef}
 	}
 	return nil
 }

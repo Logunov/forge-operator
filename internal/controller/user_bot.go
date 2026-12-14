@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -39,7 +40,8 @@ import (
 
 // reasonAdminPasswordRequired: a bot's tokens can't be minted, because the
 // forge mints another user's tokens only for its admin signed in with a
-// password, and the operator reaches it through a connection with a token.
+// password, and the operator reaches it through a connection with a token
+// and no admin password, or a token whose account isn't a site admin.
 const reasonAdminPasswordRequired = "AdminPasswordRequired"
 
 // reasonAccountExists: a bot's name is taken by an account the bot didn't
@@ -191,8 +193,8 @@ func (r *userSync) caller() forgeCaller {
 // refuse token creation through a token, Sudo included. A bot has no
 // password anyone knows, so its tokens are minted by the admin: through
 // Forgejo's admin token API where it has one, and otherwise signed in as
-// the admin with the password from the <forge>-admin Secret. A forge
-// reached through a connection has no such Secret.
+// the admin with the password from the <forge>-admin Secret, or for a forge
+// reached through a connection, from its adminPasswordSecretRef.
 func (r *userSync) tokensFor(ctx context.Context, user *hyperv1.User) (tokenAPI, error) {
 	path := "/api/v1/users/" + url.PathEscape(user.Name) + "/tokens"
 	if !user.Spec.Bot {
@@ -211,13 +213,7 @@ func (r *userSync) tokensFor(ctx context.Context, user *hyperv1.User) (tokenAPI,
 	}
 	git := r.h.Instance
 	if git == nil {
-		forge := "Gitea"
-		if f.forgejo {
-			forge = "Forgejo"
-		}
-		return nil, &missingCapability{reason: reasonAdminPasswordRequired, message: fmt.Sprintf(
-			"%s %s mints a bot's tokens only for its admin signed in with a password, and the operator reaches it "+
-				"through a connection with a token; Forgejo 16 and later can mint them with the token", forge, f.version)}
+		return r.connectionAdminTokens(ctx, user, f, path)
 	}
 	secret := &corev1.Secret{}
 	if err := r.Get(ctx, types.NamespacedName{Name: git.Name + "-admin", Namespace: git.Namespace}, secret); err != nil {
@@ -228,6 +224,52 @@ func (r *userSync) tokensFor(ctx context.Context, user *hyperv1.User) (tokenAPI,
 		return nil, fmt.Errorf("the Secret %s-admin has no %s or %s", git.Name, USERNAME, PASSWORD)
 	}
 	return adminTokens{call: r.signedIn(admin, pw), path: path}, nil
+}
+
+// connectionAdminTokens returns the token API for a bot on a forge reached
+// through a connection that can't mint tokens with the connection's token:
+// signed in as the admin that token belongs to, with the password from the
+// connection's adminPasswordSecretRef. The admin is whoever the token says
+// it is, so the password can't be used as some other account.
+func (r *userSync) connectionAdminTokens(ctx context.Context, user *hyperv1.User, f forgeInfo,
+	path string) (tokenAPI, error) {
+	forge := "Gitea"
+	if f.forgejo {
+		forge = "Forgejo"
+	}
+	conn := user.Spec.Instance.Connection
+	if conn == nil || conn.AdminPasswordSecretRef == nil {
+		return nil, &missingCapability{reason: reasonAdminPasswordRequired, message: fmt.Sprintf(
+			"%s %s mints a bot's tokens only for its admin signed in with a password, and the operator reaches it "+
+				"through a connection with a token; set the connection's adminPasswordSecretRef, "+
+				"or use Forgejo 16 or later, which mints them with the token", forge, f.version)}
+	}
+	ref := conn.AdminPasswordSecretRef
+	secret := &corev1.Secret{}
+	ns := refNamespace(user.Spec.Instance.Namespace, user.Namespace)
+	if err := r.Get(ctx, types.NamespacedName{Name: ref.Name, Namespace: ns}, secret); err != nil {
+		return nil, fmt.Errorf("reading the connection's admin password: %w", err)
+	}
+	pw := string(secret.Data[ref.Key])
+	if pw == "" {
+		return nil, fmt.Errorf("the Secret %s has no %s for the connection's admin password", ref.Name, ref.Key)
+	}
+	var admin struct {
+		Login   string `json:"login"`
+		IsAdmin bool   `json:"is_admin"`
+	}
+	if _, err := r.caller()(ctx, http.MethodGet, "/api/v1/user", nil, &admin); err != nil {
+		return nil, fmt.Errorf("asking whose the connection's token is: %w", err)
+	}
+	if admin.Login == "" {
+		return nil, errors.New("the forge didn't say whose the connection's token is")
+	}
+	if !admin.IsAdmin {
+		return nil, &missingCapability{reason: reasonAdminPasswordRequired, message: fmt.Sprintf(
+			"the connection's token belongs to %s, who isn't a site administrator of %s %s, "+
+				"so it can't mint a bot's tokens", admin.Login, forge, f.version)}
+	}
+	return adminTokens{call: r.signedIn(admin.Login, pw), path: path}, nil
 }
 
 // signedIn returns a forgeCaller signed in to the forge as user with

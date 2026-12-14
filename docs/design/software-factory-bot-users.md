@@ -159,7 +159,7 @@ Repositories []string `json:"repositories,omitempty"`
 | Reason | When |
 |---|---|
 | `TokenRepositoriesUnsupported` | A token has `repositories` and the forge is Gitea, or Forgejo older than v15. That token isn't created; the others are. |
-| `AdminPasswordRequired` | `bot` on a Gitea, or Forgejo older than v16, reached through `instance.connection` without `adminPasswordSecretRef`. |
+| `AdminPasswordRequired` | `bot` on a Gitea, or Forgejo older than v16, reached through `instance.connection` without `adminPasswordSecretRef`, or whose token's account isn't a site admin. |
 
 ## Design
 
