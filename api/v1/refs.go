@@ -39,11 +39,13 @@ type GiteaConnection struct {
 	// +required
 	URL string `json:"url"`
 
-	// tokenSecretRef is the key of a Secret holding an access token of a
-	// site administrator, with the write:admin, write:organization,
-	// write:repository and write:user scopes (all, to manage everything the
-	// operator can). A change applies on the next reconcile, so it can be
-	// rotated in place.
+	// tokenSecretRef is the key of a Secret holding an access token. An
+	// org owner's token with write:organization and write:repository
+	// covers an Org and its Repos and org Runners; a User, a User's Repo
+	// and an instance-wide Runner need a site administrator's, with
+	// write:admin, write:user and write:repository (all, to manage
+	// everything the operator can). A change applies on the next
+	// reconcile, so it can be rotated in place.
 	// +required
 	TokenSecretRef corev1.SecretKeySelector `json:"tokenSecretRef"`
 
