@@ -426,6 +426,9 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 	if r.WebhookAllowedHost != "" {
 		inlineConfig["webhook"] = "ALLOWED_HOST_LIST=external," + r.WebhookAllowedHost
 	}
+	if proxy, ok := proxyConfig(gitea); ok {
+		inlineConfig[proxySection] = proxy
+	}
 	// spec.indexer and the user's own settings go last, over the
 	// operator's defaults.
 	ok, err := r.userConfig(ctx, gitea, inlineConfig)
@@ -2433,6 +2436,14 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 		},
 	}
 	sts.Spec.Template.Spec.Containers[0].Env = append(sts.Spec.Template.Spec.Containers[0].Env, envs...)
+	if gitea.Spec.Proxy != nil {
+		// The forge's and anvil's own requests; the user's extra containers
+		// set their own.
+		proxy := proxyEnv(gitea, r.clusterDomain(ctx, gitea))
+		for i := range 2 {
+			sts.Spec.Template.Spec.Containers[i].Env = append(sts.Spec.Template.Spec.Containers[i].Env, proxy...)
+		}
+	}
 	applyScheduling(gitea, &sts.Spec.Template.Spec)
 	if restoring(gitea) {
 		src, err := r.restoreSource(ctx, gitea)

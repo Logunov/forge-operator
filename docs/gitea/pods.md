@@ -74,6 +74,48 @@ Use `hostAliases` for mirror, webhook or OAuth2 hosts that DNS doesn't
 resolve. With `dnsPolicy: None`, `dnsConfig` must list the nameservers, and
 the forge must still resolve the database and cache Services.
 
+## Egress proxy
+
+Where the forge can reach the internet only through a proxy:
+
+```yaml
+spec:
+  proxy:
+    http: http://squid.corp:3128
+    https: http://squid.corp:3128
+    noProxy:                 # more hosts reached directly
+    - git.corp.example
+    - 10.20.0.0/16
+```
+
+The operator sets `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in upper and
+lower case, on the forge and anvil containers, and `[proxy]
+PROXY_ENABLED=true` in app.ini. That sends the forge's own requests
+(webhooks, migrations, avatars, OAuth2 discovery, package registries)
+through the proxy, along with git for mirrors and migrations, and anvil's
+object storage and backups. The proxy URLs are in the pod's spec, so they
+can't hold a user name or password.
+
+`NO_PROXY` always starts with `localhost`, `127.0.0.1`, `::1`, `.svc`, the
+cluster domain (`.cluster.local`) and the Kubernetes API's address, so
+in-cluster Services named in full, such as a webhook to
+`argocd-server.argocd.svc`, stay direct. Add to `noProxy`:
+
+- hosts the forge reaches by a short name, or by a Pod or Service IP;
+- in-cluster object storage reached by an IP or an external name;
+- the forge's own ingress host, if it calls itself through a proxy that
+  can't reach back in.
+
+The database and cache aren't HTTP, so the proxy doesn't apply to them.
+Your `extraContainers` and `extraInitContainers` don't get the variables:
+set them there yourself. To proxy only some hosts, set `[proxy]` `PROXY_URL`
+and `PROXY_HOSTS` with `spec.config`, which go over the operator's
+`PROXY_ENABLED`. Changing `proxy` rolls the pod.
+
+The operator's own calls, to create buckets and rotate keys, come from its
+manager pod: set the same variables on the manager's Deployment if it needs
+the proxy too.
+
 ## Extra volumes and containers
 
 For what the operator doesn't model, such as custom templates, branding, an
