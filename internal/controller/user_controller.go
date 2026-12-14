@@ -128,11 +128,31 @@ func (r *UserReconciler) reconcileUser(ctx context.Context, user *hyperv1.User) 
 		return waitForGitea(ctx, r.Client, instanceKey(user.Spec.Instance, user.Namespace)), nil
 	}
 	s := &userSync{UserReconciler: r, h: h}
+	if deleting && !controllerutil.ContainsFinalizer(user, userFinalizer) {
+		return ctrl.Result{}, nil
+	}
+
+	// A Forge the operator deploys is reached with its admin's token; a
+	// connection's may be anyone's.
+	if user.Spec.Instance.Connection != nil {
+		err := requireSiteAdmin(h, "a User")
+		refused, isRefused := errors.AsType[*missingCapability](err)
+		switch {
+		case isRefused && deleting && !user.Status.Provisioned:
+			// The account was never created, so there's nothing to delete.
+			return ctrl.Result{}, r.removeFinalizer(ctx, user)
+		case isRefused:
+			// The token Secret is watched; the token's account being made
+			// an admin in the forge isn't.
+			markCondition(user, &user.Status.Conditions, conditionReady, metav1.ConditionFalse, refused.reason, refused.message)
+			return ctrl.Result{RequeueAfter: missingCapabilityRecheck}, nil
+		case err != nil:
+			markReadyCondition(user, &user.Status.Conditions, err, "", "", "")
+			return ctrl.Result{}, err
+		}
+	}
 
 	if deleting {
-		if !controllerutil.ContainsFinalizer(user, userFinalizer) {
-			return ctrl.Result{}, nil
-		}
 		if err := s.deleteUser(ctx, user); err != nil {
 			return ctrl.Result{}, err
 		}

@@ -80,10 +80,15 @@ administrator's in another.
 | `Runner` with `spec.instance` (instance-wide) | site administrator | `write:admin` |
 | `OAuthApp` | the user the application belongs to | `write:user` |
 
-An org owner's token can't manage `User`s: creating the account fails with
-the forge's 403, and so does releasing it, which lists the user's orgs
-(`read:user`). Point a `User` at a site administrator's token, and don't
-reuse the org's connection for it.
+An org owner's token can't manage `User`s or instance-wide `Runner`s.
+Before it creates anything, the operator checks that such a resource's
+token may use the forge's admin API, and if not sets `Ready` False with
+`AdminTokenRequired`, rather than failing halfway with the forge's 403. A
+`User` stopped there never created an account, so deleting it releases it
+at once. Point these at a site administrator's token, and don't reuse the
+org's connection for them. The check runs on each reconcile, and again
+hourly, since the token's account being made an admin isn't something the
+operator can watch.
 
 ## What isn't available
 

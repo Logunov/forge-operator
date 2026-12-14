@@ -852,10 +852,27 @@ var _ = Describe("Forge controllers", func() {
 						ObjectMeta: metav1.ObjectMeta{Name: "not-mine", Namespace: ns},
 						Spec:       hyperv1.UserSpec{Email: "not-mine@example.com", Instance: inst},
 					})).To(Succeed())
+					// A User, and an instance-wide Runner, need a site admin's
+					// token, which is checked before anything is sent.
 					_, err = users.Reconcile(ctx, ctrl.Request{NamespacedName: key("not-mine")})
-					Expect(err).To(HaveOccurred(), "a User needs a site admin's token")
+					Expect(err).NotTo(HaveOccurred())
+					u := &hyperv1.User{}
+					Expect(k8sClient.Get(ctx, key("not-mine"), u)).To(Succeed())
+					Expect(meta.FindStatusCondition(u.Status.Conditions, "Ready")).To(
+						HaveField("Reason", "AdminTokenRequired"))
 					_, _, err = api.GetUserInfo("not-mine")
 					Expect(err).To(HaveOccurred())
+					Expect(k8sClient.Create(ctx, &hyperv1.Runner{
+						ObjectMeta: metav1.ObjectMeta{Name: "not-mine", Namespace: ns},
+						Spec:       hyperv1.RunnerSpec{Replicas: new(int32(1)), Instance: &inst},
+					})).To(Succeed())
+					_, err = runrs.Reconcile(ctx, ctrl.Request{NamespacedName: key("not-mine")})
+					Expect(err).NotTo(HaveOccurred())
+					runner := &hyperv1.Runner{}
+					Expect(k8sClient.Get(ctx, key("not-mine"), runner)).To(Succeed())
+					Expect(meta.FindStatusCondition(runner.Status.Conditions, "Ready")).To(
+						HaveField("Reason", "AdminTokenRequired"))
+					mustDelete(ctx, runrs, &hyperv1.Runner{}, key("not-mine"))
 
 					mustDelete(ctx, runrs, &hyperv1.Runner{}, key(ownedRunrs))
 					mustDelete(ctx, repos, &hyperv1.Repo{}, key(ownedRepo))
@@ -864,12 +881,8 @@ var _ = Describe("Forge controllers", func() {
 					Expect(err).To(HaveOccurred())
 					Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
 
-					// Releasing the User lists its orgs, which needs read:user
-					// too, so it is released through the admin's token.
-					u := &hyperv1.User{}
-					Expect(k8sClient.Get(ctx, key("not-mine"), u)).To(Succeed())
-					u.Spec.Instance = conn()
-					Expect(k8sClient.Update(ctx, u)).To(Succeed())
+					// It never created an account, so it is released on the
+					// same token.
 					mustDelete(ctx, users, &hyperv1.User{}, key("not-mine"))
 				})
 

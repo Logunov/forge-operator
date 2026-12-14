@@ -150,6 +150,9 @@ func newFakeForge(version string) *fakeForge {
 		switch {
 		case p == "/api/v1/version":
 			write(http.StatusOK, map[string]string{"version": f.version})
+		case p == "/api/v1/admin/orgs":
+			// The connection's token is a site admin's.
+			write(http.StatusOK, []map[string]any{})
 		case r.Method == http.MethodPost && strings.HasSuffix(p, "/registration-token"):
 			write(http.StatusOK, map[string]string{runnerTokenKey: "reg-token"})
 		case !forgejo && strings.HasSuffix(p, "/actions/jobs"):
