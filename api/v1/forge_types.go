@@ -28,6 +28,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.gateway) || !has(self.ingress) || (!has(self.ingress.host) && !has(self.ingress.className) && !has(self.ingress.annotations) && !has(self.ingress.certificate))",message="ingress and gateway are mutually exclusive"
 // +kubebuilder:validation:XValidation:rule="!has(self.gateway) || !has(self.gateway.certificate) || has(self.gateway.certificate.issuer) || has(self.certIssuer)",message="gateway.certificate needs an issuer, or spec.certIssuer to default to"
 // +kubebuilder:validation:XValidation:rule="!has(self.ingress) || !has(self.ingress.certificate) || has(self.ingress.certificate.issuer) || has(self.certIssuer)",message="ingress.certificate needs an issuer, or spec.certIssuer to default to"
+// +kubebuilder:validation:XValidation:rule="!has(self.trustCertIssuer) || !self.trustCertIssuer || (has(self.tls) && self.tls)",message="trustCertIssuer needs tls"
 // +kubebuilder:validation:XValidation:rule="!has(self.backup) || (has(self.objectStorage) && has(self.objectStorage.type) && self.objectStorage.type in ['s3', 'gcs', 'azure'])",message="backup needs objectStorage of type s3, gcs or azure"
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || (has(self.objectStorage) && has(self.objectStorage.type) && self.objectStorage.type in ['s3', 'gcs', 'azure'])",message="restore needs objectStorage of type s3, gcs or azure"
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || !has(self.restore.source) || (has(self.objectStorage) && self.restore.source.type == self.objectStorage.type)",message="restore.source must be in the instance's objectStorage type"
@@ -300,6 +301,16 @@ type ForgeSpec struct {
 	// certIssuer is the cert-manager issuer for the TLS certificate.
 	// +optional
 	CertIssuer string `json:"certIssuer,omitempty"`
+
+	// trustCertIssuer adds the CA that issued the forge's TLS certificate to
+	// the CAs the forge trusts for its own outbound HTTPS, such as webhooks
+	// and mirrors to in-cluster services whose certificates come from the
+	// same issuer. Public CAs stay trusted. It mounts only the ca.crt of the
+	// forge's TLS Secret and adds it to SSL_CERT_DIR; the forge reads it when
+	// it starts, so a rotated CA is trusted after the pod restarts. Needs
+	// tls. Changing it rolls the pod.
+	// +optional
+	TrustCertIssuer bool `json:"trustCertIssuer,omitempty"`
 
 	// certIssuerType is the kind of certIssuer.
 	// +kubebuilder:default:="ClusterIssuer"

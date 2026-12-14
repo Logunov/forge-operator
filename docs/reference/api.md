@@ -576,6 +576,7 @@ _Appears in:_
 | `valkey` _boolean_ | valkey runs a Valkey cache for Gitea. | false | Optional: \{\} <br /> |
 | `tls` _boolean_ | tls serves Gitea over HTTPS with a certificate from cert-manager. | false | Optional: \{\} <br /> |
 | `certIssuer` _string_ | certIssuer is the cert-manager issuer for the TLS certificate. |  | Optional: \{\} <br /> |
+| `trustCertIssuer` _boolean_ | trustCertIssuer adds the CA that issued the forge's TLS certificate to<br />the CAs the forge trusts for its own outbound HTTPS, such as webhooks<br />and mirrors to in-cluster services whose certificates come from the<br />same issuer. Public CAs stay trusted. It mounts only the ca.crt of the<br />forge's TLS Secret and adds it to SSL_CERT_DIR; the forge reads it when<br />it starts, so a rotated CA is trusted after the pod restarts. Needs<br />tls. Changing it rolls the pod. |  | Optional: \{\} <br /> |
 | `certIssuerType` _string_ | certIssuerType is the kind of certIssuer. | ClusterIssuer | Enum: [ClusterIssuer Issuer] <br />Optional: \{\} <br /> |
 | `clusterDomain` _string_ | clusterDomain is the cluster's DNS domain. When empty the operator<br />detects it, falling back to cluster.local. |  | Optional: \{\} <br /> |
 | `networkPolicy` _[NetworkPolicySpec](#networkpolicyspec)_ | networkPolicy creates NetworkPolicies that only let expected clients<br />reach Gitea, its database and its cache. |  | Optional: \{\} <br /> |

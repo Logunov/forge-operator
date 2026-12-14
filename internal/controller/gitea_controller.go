@@ -2444,6 +2444,7 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 			sts.Spec.Template.Spec.Containers[i].Env = append(sts.Spec.Template.Spec.Containers[i].Env, proxy...)
 		}
 	}
+	applyIssuerTrust(gitea, &sts.Spec.Template.Spec)
 	applyScheduling(gitea, &sts.Spec.Template.Spec)
 	if restoring(gitea) {
 		src, err := r.restoreSource(ctx, gitea)

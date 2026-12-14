@@ -52,6 +52,40 @@ certificate from the public one users see, so a private CA issuer suits it.
 Without cert-manager, the `Forge` waits with `Ready` False and reason
 `CertManagerMissing`.
 
+### Trusting the issuer for outbound HTTPS
+
+The forge itself trusts only public CAs, so a webhook or mirror to an
+in-cluster service whose certificate comes from the same private CA, such
+as `https://argocd-server.argocd.svc/api/webhook`, fails TLS verification.
+`trustCertIssuer` adds that CA:
+
+```yaml
+spec:
+  tls: true
+  certIssuer: pivot-ca
+  trustCertIssuer: true
+```
+
+The operator mounts only the `ca.crt` of `<name>-tls` into the forge
+container, at `/etc/forge/issuer-ca`, and sets `SSL_CERT_DIR` to
+`/etc/ssl/certs:/etc/forge/issuer-ca`. Public CAs stay trusted. The forge's
+own certificate and key aren't trusted as roots. An issuer that doesn't put
+`ca.crt` in the Secret, such as ACME, leaves the directory empty. The
+forge reads the CAs when it starts, so after a CA rotation it trusts the
+new one once the pod restarts. It needs `tls`. Changing it rolls the pod.
+Anvil and your `extraContainers` don't get it.
+
+Webhooks to in-cluster hosts also need the host in `[webhook]
+ALLOWED_HOST_LIST`, which defaults to `external`:
+
+```yaml
+spec:
+  config:
+  - section: webhook
+    settings:
+      ALLOWED_HOST_LIST: external,argocd-server.argocd.svc
+```
+
 ## Gateway API
 
 With `spec.gateway` instead of `spec.ingress`, the operator attaches an
