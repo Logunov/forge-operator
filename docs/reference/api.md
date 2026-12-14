@@ -558,6 +558,7 @@ _Appears in:_
 | `hostAliases` _[HostAlias](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#hostalias-v1-core) array_ | hostAliases are added to the Gitea pod's /etc/hosts, e.g. for mirror<br />or webhook hosts that DNS doesn't resolve. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `dnsPolicy` _[DNSPolicy](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#dnspolicy-v1-core)_ | dnsPolicy of the Gitea pod. Defaults to ClusterFirst. |  | Enum: [ClusterFirstWithHostNet ClusterFirst Default None] <br />Optional: \{\} <br /> |
 | `dnsConfig` _[PodDNSConfig](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#poddnsconfig-v1-core)_ | dnsConfig of the Gitea pod: nameservers, searches and options added<br />to those dnsPolicy gives it, or all of them with dnsPolicy None. |  | Optional: \{\} <br /> |
+| `proxy` _[ProxySpec](#proxyspec)_ | proxy sends the forge's and anvil's outbound HTTP through an egress<br />proxy: mirrors, migrations, webhooks, avatars, OAuth2 discovery and<br />object storage. It sets HTTP_PROXY, HTTPS_PROXY and NO_PROXY, in both<br />cases, on the forge and anvil containers, and [proxy] PROXY_ENABLED in<br />app.ini, which makes the forge follow them. In-cluster hosts, the<br />Kubernetes API and localhost are always left out of the proxy.<br />Changing it rolls the pod. |  | Optional: \{\} <br /> |
 | `extraVolumes` _[Volume](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#volume-v1-core) array_ | extraVolumes are added to the Gitea pod, for extraVolumeMounts,<br />extraInitContainers and extraContainers. A name the operator uses for<br />its own volumes is refused, and Ready is False with PodSpecInvalid.<br />Secrets and ConfigMaps they mount aren't watched: the kubelet updates<br />mounted ones in place, except through subPath, and the pod isn't<br />rolled. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
 | `extraVolumeMounts` _[VolumeMount](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#volumemount-v1-core) array_ | extraVolumeMounts are added to the forge container, e.g. to mount<br />templates or assets under /data/gitea/custom. Each names a volume of<br />the pod, usually one of extraVolumes. A mountPath the operator<br />already mounts something at is refused, and Ready is False with<br />PodSpecInvalid. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
 | `extraInitContainers` _[Container](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#container-v1-core) array_ | extraInitContainers run after the operator's init containers, before<br />the forge starts. One with restartPolicy Always is a sidecar. With<br />rootless, one without a securityContext gets the restricted one the<br />operator's containers have; one with its own must still meet the<br />restricted Pod Security Standard. Their resources are their own:<br />anvilResources doesn't apply. A name the operator uses is refused. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
@@ -1221,6 +1222,27 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `provider` _string_ | provider is the Postgres operator that runs the database. | zalando | Enum: [zalando cnpg] <br />Optional: \{\} <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources for each Postgres instance. Unset, an instance requests 10m<br />CPU and 128Mi memory and is limited to 1500m CPU and 1280Mi memory.<br />The zalando provider takes cpu, memory and hugepages only; a cpu or<br />memory request or limit left out there is the default above, raised<br />to the request or lowered to the limit given. Changing them rolls the<br />database's pods. |  | Optional: \{\} <br /> |
+
+
+#### ProxySpec
+
+
+
+ProxySpec is the egress proxy a forge's outbound HTTP goes through. The
+URLs are in the pod's spec, so they can't hold credentials: use a proxy
+that admits the forge by its address, or another means of
+authentication.
+
+
+
+_Appears in:_
+- [ForgeSpec](#forgespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `http` _string_ | http is the proxy for http:// URLs, such as http://proxy.corp:3128. |  | MaxLength: 2048 <br />Pattern: `^https?://[^@/\s]+/?$` <br />Optional: \{\} <br /> |
+| `https` _string_ | https is the proxy for https:// URLs, often the same as http. |  | MaxLength: 2048 <br />Pattern: `^https?://[^@/\s]+/?$` <br />Optional: \{\} <br /> |
+| `noProxy` _string array_ | noProxy are more hosts reached directly: a host name, a domain with a<br />leading dot for its subdomains, an IP address or a CIDR. The cluster's<br />Service domain, the Kubernetes API, localhost and 127.0.0.1 are always<br />added. Add hosts the forge reaches by a short name, or by a Pod or<br />Service IP, which those don't cover. |  | MaxItems: 64 <br />items:MaxLength: 253 <br />items:Pattern: `^[^,\s]+$` <br />Optional: \{\} <br /> |
 
 
 #### Repo

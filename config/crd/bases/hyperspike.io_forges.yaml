@@ -7782,6 +7782,45 @@ spec:
                   type: string
                 description: prometheusLabels are added to the ServiceMonitors.
                 type: object
+              proxy:
+                description: |-
+                  proxy sends the forge's and anvil's outbound HTTP through an egress
+                  proxy: mirrors, migrations, webhooks, avatars, OAuth2 discovery and
+                  object storage. It sets HTTP_PROXY, HTTPS_PROXY and NO_PROXY, in both
+                  cases, on the forge and anvil containers, and [proxy] PROXY_ENABLED in
+                  app.ini, which makes the forge follow them. In-cluster hosts, the
+                  Kubernetes API and localhost are always left out of the proxy.
+                  Changing it rolls the pod.
+                properties:
+                  http:
+                    description: http is the proxy for http:// URLs, such as http://proxy.corp:3128.
+                    maxLength: 2048
+                    pattern: ^https?://[^@/\s]+/?$
+                    type: string
+                  https:
+                    description: https is the proxy for https:// URLs, often the same
+                      as http.
+                    maxLength: 2048
+                    pattern: ^https?://[^@/\s]+/?$
+                    type: string
+                  noProxy:
+                    description: |-
+                      noProxy are more hosts reached directly: a host name, a domain with a
+                      leading dot for its subdomains, an IP address or a CIDR. The cluster's
+                      Service domain, the Kubernetes API, localhost and 127.0.0.1 are always
+                      added. Add hosts the forge reaches by a short name, or by a Pod or
+                      Service IP, which those don't cover.
+                    items:
+                      maxLength: 253
+                      pattern: ^[^,\s]+$
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
+                x-kubernetes-validations:
+                - message: set http, https or both
+                  rule: has(self.http) || has(self.https)
               resources:
                 description: |-
                   resources for the forge container, and for the migrate init container

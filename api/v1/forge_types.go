@@ -165,6 +165,16 @@ type ForgeSpec struct {
 	// +optional
 	DNSConfig *corev1.PodDNSConfig `json:"dnsConfig,omitempty"`
 
+	// proxy sends the forge's and anvil's outbound HTTP through an egress
+	// proxy: mirrors, migrations, webhooks, avatars, OAuth2 discovery and
+	// object storage. It sets HTTP_PROXY, HTTPS_PROXY and NO_PROXY, in both
+	// cases, on the forge and anvil containers, and [proxy] PROXY_ENABLED in
+	// app.ini, which makes the forge follow them. In-cluster hosts, the
+	// Kubernetes API and localhost are always left out of the proxy.
+	// Changing it rolls the pod.
+	// +optional
+	Proxy *ProxySpec `json:"proxy,omitempty"`
+
 	// extraVolumes are added to the Gitea pod, for extraVolumeMounts,
 	// extraInitContainers and extraContainers. A name the operator uses for
 	// its own volumes is refused, and Ready is False with PodSpecInvalid.
@@ -401,6 +411,37 @@ type GiteaBackupSpec struct {
 	// suspend stops scheduling backups, leaving existing ones in place.
 	// +optional
 	Suspend bool `json:"suspend,omitempty"`
+}
+
+// ProxySpec is the egress proxy a forge's outbound HTTP goes through. The
+// URLs are in the pod's spec, so they can't hold credentials: use a proxy
+// that admits the forge by its address, or another means of
+// authentication.
+// +kubebuilder:validation:XValidation:rule="has(self.http) || has(self.https)",message="set http, https or both"
+type ProxySpec struct {
+	// http is the proxy for http:// URLs, such as http://proxy.corp:3128.
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https?://[^@/\s]+/?$`
+	// +optional
+	HTTP string `json:"http,omitempty"`
+
+	// https is the proxy for https:// URLs, often the same as http.
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https?://[^@/\s]+/?$`
+	// +optional
+	HTTPS string `json:"https,omitempty"`
+
+	// noProxy are more hosts reached directly: a host name, a domain with a
+	// leading dot for its subdomains, an IP address or a CIDR. The cluster's
+	// Service domain, the Kubernetes API, localhost and 127.0.0.1 are always
+	// added. Add hosts the forge reaches by a short name, or by a Pod or
+	// Service IP, which those don't cover.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^[^,\s]+$`
+	// +optional
+	NoProxy []string `json:"noProxy,omitempty"`
 }
 
 // NetworkPolicySpec configures the NetworkPolicies for a Gitea instance. They
