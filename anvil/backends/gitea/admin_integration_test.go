@@ -20,6 +20,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"gitea.dev/models/db"
@@ -33,16 +35,19 @@ import (
 const adminName, adminPassword = "operator", "drift-Passw0rd"
 
 // adminDB returns a backend connected to a database the forge image
-// migrated, with no admin account yet.
-func adminDB(t *testing.T) (context.Context, backend) {
+// migrated, with no admin account yet, and the repository root app.ini
+// names.
+func adminDB(t *testing.T) (context.Context, backend, string) {
 	t.Helper()
-	t.Setenv("GITEA_APP_INI", forgetest.MigratedDB(t, forgetest.Image("GITEA_IMAGE", defaultImage), ""))
+	root := t.TempDir()
+	t.Setenv("GITEA_APP_INI", forgetest.MigratedDB(t, forgetest.Image("GITEA_IMAGE", defaultImage),
+		"\n[repository]\nROOT = "+root+"\n"))
 	ctx := t.Context()
 	b := backend{}
 	if err := b.InitDB(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return ctx, b
+	return ctx, b, root
 }
 
 // account is the columns of a user the admin tests check.
@@ -68,10 +73,16 @@ func update(ctx context.Context, t *testing.T, id int64, cols map[string]any) {
 	}
 }
 
-// renameInUI renames the account as the web UI does: the new name, and a
-// redirect from the old.
-func renameInUI(ctx context.Context, t *testing.T, id int64, from, to string) {
+// renameInUI renames the account as the web UI does: the new name, its
+// repositories' directory under root, and a redirect from the old.
+func renameInUI(ctx context.Context, t *testing.T, root string, id int64, from, to string) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, from, "kept.git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root, from), filepath.Join(root, to)); err != nil {
+		t.Fatal(err)
+	}
 	update(ctx, t, id, map[string]any{"name": to, "lower_name": to})
 	if _, err := db.GetEngine(ctx).Insert(&user.Redirect{LowerName: from, RedirectUserID: id}); err != nil {
 		t.Fatal(err)
@@ -103,6 +114,15 @@ func checkAdmin(ctx context.Context, t *testing.T, stage string, id int64) {
 	}
 }
 
+// checkRepos fails unless the admin's repositories are back under its
+// name.
+func checkRepos(t *testing.T, stage, root string) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(root, adminName, "kept.git")); err != nil {
+		t.Errorf("%s: the admin's repositories weren't moved back: %v", stage, err)
+	}
+}
+
 // createAdmin creates the admin account and returns its ID.
 func createAdmin(ctx context.Context, t *testing.T, b backend) int64 {
 	t.Helper()
@@ -118,10 +138,10 @@ func createAdmin(ctx context.Context, t *testing.T, b backend) int64 {
 
 // TestEnsureAdminDrift checks anvil recovers the admin account from what
 // the web UI can do to it: demoting, deactivating or barring it from
-// signing in (at start, and while the forge runs) and renaming it (at
-// start), whether or not the operator has recorded its ID yet.
+// signing in, and renaming it, at start and while the forge runs, whether
+// or not the operator has recorded its ID yet.
 func TestEnsureAdminDrift(t *testing.T) {
-	ctx, b := adminDB(t)
+	ctx, b, root := adminDB(t)
 	id := createAdmin(ctx, t, b)
 
 	for _, withID := range []bool{false, true} {
@@ -143,14 +163,19 @@ func TestEnsureAdminDrift(t *testing.T) {
 		}
 		checkAdmin(ctx, t, stage+", reset", id)
 
-		renameInUI(ctx, t, id, adminName, "renamed")
-		if err := b.ResetAdmin(ctx, a); err == nil {
-			t.Errorf("%s: ResetAdmin on a renamed admin: want an error saying the next start renames it", stage)
+		renameInUI(ctx, t, root, id, adminName, "renamed")
+		if err := b.ResetAdmin(ctx, a); err != nil {
+			t.Fatalf("%s: resetting a renamed admin: %v", stage, err)
 		}
+		checkAdmin(ctx, t, stage+", renamed and reset", id)
+		checkRepos(t, stage+", renamed and reset", root)
+
+		renameInUI(ctx, t, root, id, adminName, "renamed")
 		if err := b.EnsureAdmin(ctx, a); err != nil {
 			t.Fatalf("%s: restoring a renamed admin: %v", stage, err)
 		}
 		checkAdmin(ctx, t, stage+", renamed", id)
+		checkRepos(t, stage+", renamed", root)
 	}
 }
 
@@ -159,9 +184,9 @@ func TestEnsureAdminDrift(t *testing.T) {
 // stays a plain user with its own password, at start and while the forge
 // runs.
 func TestEnsureAdminTakeover(t *testing.T) {
-	ctx, b := adminDB(t)
+	ctx, b, root := adminDB(t)
 	id := createAdmin(ctx, t, b)
-	renameInUI(ctx, t, id, adminName, "renamed")
+	renameInUI(ctx, t, root, id, adminName, "renamed")
 	squatter := &user.User{
 		Name:   adminName,
 		Email:  "squatter@example.com",
@@ -198,7 +223,7 @@ func TestEnsureAdminTakeover(t *testing.T) {
 // TestEnsureAdminStaleID checks a recorded ID that no longer finds an
 // account, after someone deleted the admin, creates a new admin.
 func TestEnsureAdminStaleID(t *testing.T) {
-	ctx, b := adminDB(t)
+	ctx, b, _ := adminDB(t)
 	a := anvil.Admin{ID: 9999, Username: adminName, Password: adminPassword}
 	if err := b.EnsureAdmin(ctx, a); err != nil {
 		t.Fatalf("creating the admin with a stale ID: %v", err)

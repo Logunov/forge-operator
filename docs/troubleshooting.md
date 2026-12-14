@@ -57,7 +57,9 @@ or two, as the kubelet refreshes the mounted Secret.
 account's name but isn't the admin account" or "another user has taken".**
 The admin account `gitea` was renamed in the web UI and someone else took
 its name. anvil won't make that user the admin. Rename or delete the other
-user, and the next start renames the admin back.
+user, and anvil renames the admin back. While the pod is running, the anvil
+sidecar logs the same error every few seconds, and
+`ForgeAnvilAdminSyncFailing` fires after 15 minutes.
 
 **Collaborators or topics disappear.** On a `Repo`, `collaborators` and
 `topics` are exact while their lists are non-empty: ones added in the web UI
