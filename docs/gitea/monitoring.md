@@ -65,7 +65,7 @@ process metrics, and its own:
 | `anvil_backup_size_bytes` | Size of the latest completed backup. |
 | `anvil_backup_last_success_timestamp_seconds` | When it last completed one. |
 | `anvil_forge_restarts_total{result}` | Restarts of the forge to load changed login sources: `restarted`, or `failed` after five tries. |
-| `anvil_admin_syncs_total{result}` | Checks of the admin account against its Secret, every few seconds: `ok`, `reset` (it changed the account back) or `failed`. |
+| `anvil_admin_syncs_total{result}` | Checks of the admin account against its Secret, every few seconds: `ok`, `reset` (it changed the account back, including renaming it back) or `failed`. |
 
 They count from when the pod started, so a restart resets them. The
 operator reports what has to outlast one, such as when the last backup

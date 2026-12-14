@@ -18,9 +18,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"forgejo.org/models/db"
@@ -65,7 +67,7 @@ func (backend) EnsureAdmin(ctx context.Context, a anvil.Admin) error {
 		return nil
 	}
 	if u.LowerName != strings.ToLower(a.Username) {
-		if err := renameAdmin(ctx, u, a.Username); err != nil {
+		if err := renameAdmin(ctx, u, a.Username, setting.RepoRootPath); err != nil {
 			return err
 		}
 	}
@@ -73,7 +75,10 @@ func (backend) EnsureAdmin(ctx context.Context, a anvil.Admin) error {
 }
 
 // ResetAdmin runs in the sidecar, which loads only the database settings,
-// so it neither creates nor renames the account: the next start does.
+// so it doesn't create the account: the next start does. It renames the
+// account back, with the repository root read from app.ini: loading the
+// forge's settings would change global state the sidecar's other
+// goroutines read.
 func (backend) ResetAdmin(ctx context.Context, a anvil.Admin) error {
 	u, err := findAdmin(ctx, a)
 	if err != nil {
@@ -83,9 +88,31 @@ func (backend) ResetAdmin(ctx context.Context, a anvil.Admin) error {
 		return fmt.Errorf("the admin account %s doesn't exist; the next pod start creates it", a.Username)
 	}
 	if u.LowerName != strings.ToLower(a.Username) {
-		return fmt.Errorf("the admin account was renamed to %s; the next pod start renames it back to %s", u.Name, a.Username)
+		root, err := repoRoot()
+		if err != nil {
+			return fmt.Errorf("the admin account was renamed to %s; the next pod start renames it back to %s: %w",
+				u.Name, a.Username, err)
+		}
+		if err := renameAdmin(ctx, u, a.Username, root); err != nil {
+			return err
+		}
 	}
 	return restoreAdmin(ctx, u, a.Password)
+}
+
+// repoRoot reads [repository] ROOT from the app.ini InitDB loaded, without
+// loading the rest of the forge's settings. The operator always sets it to
+// an absolute path; anything else is refused, since the forge would resolve
+// it against paths only its full settings know.
+func repoRoot() (string, error) {
+	if setting.CfgProvider == nil {
+		return "", errors.New("app.ini isn't loaded")
+	}
+	root := setting.CfgProvider.Section("repository").Key("ROOT").String()
+	if !filepath.IsAbs(root) {
+		return "", fmt.Errorf("app.ini's [repository] ROOT %q isn't an absolute path", root)
+	}
+	return filepath.Clean(root), nil
 }
 
 // findAdmin returns the operator's admin account, or nil when there's none
@@ -161,8 +188,9 @@ func restoreAdmin(ctx context.Context, u *user.User, password string) error {
 // abuse_report), and pulls in the search indexers and mailer. The admin is
 // the operator's account and rarely owns anything, so the rename covers
 // what it can own here, repositories, and stops on packages, whose
-// container image names hold the owner's name.
-func renameAdmin(ctx context.Context, u *user.User, username string) error {
+// container image names hold the owner's name. root is the repository root,
+// [repository] ROOT, which holds a directory per owner.
+func renameAdmin(ctx context.Context, u *user.User, username, root string) error {
 	e := db.GetEngine(ctx)
 	taken, err := e.Table("user").Where("lower_name = ? AND id <> ?", strings.ToLower(username), u.ID).Count()
 	if err != nil {
@@ -198,7 +226,7 @@ func renameAdmin(ctx context.Context, u *user.User, username string) error {
 			return err
 		}
 		// Last, so a failure rolls the database back with it.
-		if err := util.Rename(user.UserPath(from), user.UserPath(username)); err != nil && !os.IsNotExist(err) {
+		if err := util.Rename(ownerPath(root, from), ownerPath(root, username)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("unable to move %s's repositories: %w", from, err)
 		}
 		return nil
@@ -208,4 +236,10 @@ func renameAdmin(ctx context.Context, u *user.User, username string) error {
 	}
 	u.Name, u.LowerName = username, strings.ToLower(username)
 	return nil
+}
+
+// ownerPath is the directory under root that holds name's repositories, as
+// the forge's user.UserPath gives it under its configured root.
+func ownerPath(root, name string) string {
+	return filepath.Join(root, filepath.Clean(strings.ToLower(name)))
 }

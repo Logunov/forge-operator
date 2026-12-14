@@ -130,7 +130,8 @@ type Backend interface {
 	// ResetAdmin sets the admin account's password, makes it an active
 	// admin free to sign in, and clears must_change_password: everything
 	// the web UI can change that would lock the operator out of the API.
-	// It neither creates nor renames the account, which EnsureAdmin does.
+	// It renames the account back if it was renamed, but doesn't create
+	// it, which EnsureAdmin does.
 	ResetAdmin(ctx context.Context, a Admin) error
 	// EnsureOAuth2Source creates an active OAuth2 login source named
 	// src.Name, or updates the existing one when the fields it manages
