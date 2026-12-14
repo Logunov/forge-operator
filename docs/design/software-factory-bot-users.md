@@ -68,7 +68,7 @@ These facts come from reading the forges' source, at Gitea v1.27.3 (the operator
 - **Changing how non-bot users get tokens.** Admin-minted tokens would also lift the `sourceId` rule for people's accounts. That change affects existing users, so it is tracked separately in #824.
 - **Gitea deploy tokens.** They give git access without API access or the bot's identity, which is not what an agent needs. A `Repo.spec.deployTokens` field could come later for git-only consumers.
 - **Secretless tokens.** Pods authenticating with a projected ServiceAccount token is [workload identity](software-factory-workload-identity.md), Phase 3.
-- **Bots on a forge reached through `instance.connection` on Gitea, or Forgejo before 16.** The operator holds only an admin token for those, and the forge needs the admin's password to mint another user's token. Such a User reports `AdminPasswordRequired`. The Phase 0 spike settled on an optional admin password Secret on the connection; see the open questions.
+- **Bots on a forge reached through `instance.connection` on Gitea, or Forgejo before 16, without the admin's password.** The forge needs the admin's password to mint another user's token, so such a User reports `AdminPasswordRequired` unless the connection has `adminPasswordSecretRef`; see the open questions.
 
 ## API
 
