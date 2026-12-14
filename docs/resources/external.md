@@ -86,7 +86,9 @@ ingress host, since there is no `Forge` resource to read it from.
 
 ## Runners without an API token
 
-A `Runner` with a connection holds a site-admin token in its namespace. To
-run runners for a forge in another cluster without one, use
+A `Runner` with a connection holds an API token in its namespace: a site
+administrator's for an instance-wide `Runner`, or an org owner's for one
+with `spec.org`. To run runners for a forge in another cluster without one,
+use
 [`spec.remote`](runners.md#remote-runners) and a registration token
 instead.
