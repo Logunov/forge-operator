@@ -108,6 +108,19 @@ func (r *RunnerReconciler) reconcileRunner(ctx context.Context, runner *hyperv1.
 	if m == nil {
 		return res, nil
 	}
+	// An instance-wide Runner on a connection registers through the admin
+	// API, which an org owner's token is refused.
+	if m.scope.org == "" && m.forge == (types.NamespacedName{}) {
+		err := requireSiteAdmin(m.h, "an instance-wide Runner")
+		if refused, ok := stderrors.AsType[*missingCapability](err); ok {
+			markCondition(runner, &runner.Status.Conditions, conditionReady, metav1.ConditionFalse, refused.reason, refused.message)
+			return ctrl.Result{RequeueAfter: missingCapabilityRecheck}, nil
+		}
+		if err != nil {
+			markReadyCondition(runner, &runner.Status.Conditions, err, "", "", "")
+			return ctrl.Result{}, err
+		}
+	}
 	t := managedTarget(runner, m)
 	runner.Status.TLS = strings.HasPrefix(t.url, "https://")
 	runner.Status.URL = t.url

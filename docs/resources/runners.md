@@ -550,3 +550,10 @@ and [agent runners](#agent-runners) the reasons an agent `Runner` is
 held). `status.url` is the URL the runners connect to (the
 instance's in-cluster Service for `org` and `instance`), and `status.tls`
 says whether that is over TLS.
+
+An `instance` `Runner` on a [connection](external.md) registers through
+the admin API, so the operator first checks the connection's token may use
+it. A token that isn't a site administrator's with `write:admin`, such as
+an org owner's, sets `Ready` False with `AdminTokenRequired` before
+anything is created. The token Secret is watched; the token's account
+being made an admin in the forge isn't, so the `Runner` asks again hourly.

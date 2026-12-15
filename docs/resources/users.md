@@ -246,6 +246,10 @@ is starting), `AdminPasswordRequired` (a bot's tokens on a Gitea, or a
 Forgejo before 16, reached through a connection without
 `adminPasswordSecretRef`, or whose token isn't a site admin's; if another error happens
 too, its message is added), `AccountExists` (a bot's name is taken by an
-account it didn't create), `TokenRepositoriesUnsupported` (a token has
+account it didn't create), `AdminTokenRequired` (the `User` is on a
+connection whose token can't use the admin API: it isn't a site
+administrator's with `write:admin`, such as an org owner's; nothing is
+sent to the forge, and a `User` that never created its account is
+released when deleted), `TokenRepositoriesUnsupported` (a token has
 `repositories`, which the forge can't do), or `SyncFailed` with the forge's error. `status.tokens` lists
 the tokens the operator created and where they were written.
