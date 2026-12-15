@@ -26,7 +26,7 @@ import (
 
 // reasonAdminTokenRequired is the Ready reason of a resource that needs a
 // site administrator's token when its connection's token isn't one.
-const reasonAdminTokenRequired = "AdminTokenRequired"
+const reasonAdminTokenRequired = "AdminTokenRequired" // #nosec G101 -- a condition reason, not a credential
 
 // requireSiteAdmin asks the forge, before anything is created, whether a
 // connection's token may use the admin API, for a resource, what, that is
