@@ -8415,6 +8415,16 @@ spec:
                   type: object
                 type: array
                 x-kubernetes-list-type: atomic
+              trustCertIssuer:
+                description: |-
+                  trustCertIssuer adds the CA that issued the forge's TLS certificate to
+                  the CAs the forge trusts for its own outbound HTTPS, such as webhooks
+                  and mirrors to in-cluster services whose certificates come from the
+                  same issuer. Public CAs stay trusted. It mounts only the ca.crt of the
+                  forge's TLS Secret and adds it to SSL_CERT_DIR; the forge reads it when
+                  it starts, so a rotated CA is trusted after the pod restarts. Needs
+                  tls. Changing it rolls the pod.
+                type: boolean
               upgrade:
                 description: upgrade configures how a change to image is applied.
                 properties:
@@ -8446,6 +8456,9 @@ spec:
                 default to
               rule: '!has(self.ingress) || !has(self.ingress.certificate) || has(self.ingress.certificate.issuer)
                 || has(self.certIssuer)'
+            - message: trustCertIssuer needs tls
+              rule: '!has(self.trustCertIssuer) || !self.trustCertIssuer || (has(self.tls)
+                && self.tls)'
             - message: backup needs objectStorage of type s3, gcs or azure
               rule: '!has(self.backup) || (has(self.objectStorage) && has(self.objectStorage.type)
                 && self.objectStorage.type in [''s3'', ''gcs'', ''azure''])'
