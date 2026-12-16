@@ -790,6 +790,20 @@ func (r *ForgeReconciler) pgRunning(ctx context.Context, gitea *hyperv1.Forge) (
 
 // }}}
 
+// valkeyIssuer is the issuer of the Valkey's certificate: the forge's own, or
+// nil when it names none. The kind is always set, since a Valkey's issuerRef
+// defaults to Issuer and spec.certIssuerType to ClusterIssuer.
+func valkeyIssuer(gitea *hyperv1.Forge) *valkeyv1.IssuerRef {
+	if gitea.Spec.CertIssuer == "" {
+		return nil
+	}
+	kind := gitea.Spec.CertIssuerType
+	if kind == "" {
+		kind = certv1.ClusterIssuerKind
+	}
+	return &valkeyv1.IssuerRef{Name: gitea.Spec.CertIssuer, Kind: kind}
+}
+
 // upsertValkey - Create or update a valkey cluster {{{
 func (r *ForgeReconciler) upsertValkey(ctx context.Context, gitea *hyperv1.Forge) error {
 	logger := log.FromContext(ctx)
@@ -810,8 +824,7 @@ func (r *ForgeReconciler) upsertValkey(ctx context.Context, gitea *hyperv1.Forge
 	}
 	if gitea.Spec.TLS {
 		vk.Spec.TLS = true
-		vk.Spec.CertIssuer = gitea.Spec.CertIssuer
-		vk.Spec.CertIssuerType = gitea.Spec.CertIssuerType
+		vk.Spec.IssuerRef = valkeyIssuer(gitea)
 	}
 	if err := controllerutil.SetControllerReference(gitea, vk, r.Scheme); err != nil {
 		return err
