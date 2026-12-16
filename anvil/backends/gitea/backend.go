@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 
 	model "gitea.dev/models/auth"
 	"gitea.dev/models/db"
@@ -34,7 +35,19 @@ var _ anvil.Backend = backend{}
 
 func (backend) Name() string { return "gitea" }
 
+// The process serves one forge; app.ini changes roll the pod. Replacing
+// the global engine on every reconcile leaks its previous connection pool.
+var dbInit struct {
+	sync.Mutex
+	ready bool
+}
+
 func (backend) InitDB(ctx context.Context) error {
+	dbInit.Lock()
+	defer dbInit.Unlock()
+	if dbInit.ready {
+		return nil
+	}
 	setting.InitCfgProvider(anvil.AppIni())
 	setting.LoadDBSetting()
 
@@ -43,9 +56,10 @@ func (backend) InitDB(ctx context.Context) error {
 Ensure you are running in the correct environment or set the correct configuration file with -c.
 If this is the intended configuration file complete the [database] section`, setting.CustomConf)
 	}
-	if err := db.InitEngine(ctx); err != nil {
+	if err := db.InitEngine(context.WithoutCancel(ctx)); err != nil {
 		return fmt.Errorf("unable to initialize the database using the configuration in %q: %w", setting.CustomConf, err)
 	}
+	dbInit.ready = true
 	return nil
 }
 

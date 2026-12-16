@@ -41,6 +41,10 @@ func TestEnsureAdmin(t *testing.T) {
 	t.Setenv("GITEA_APP_INI", forgetest.MigratedDB(t, image, "PASSWORD_HASH_ALGO = argon2\n"))
 	ctx := t.Context()
 	b := backend{}
+	t.Cleanup(func() {
+		db.UnsetDefaultEngine()
+		dbInit.ready = false
+	})
 	if err := b.InitDB(ctx); err != nil {
 		t.Fatal(err)
 	}
