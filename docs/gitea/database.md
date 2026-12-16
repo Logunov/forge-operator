@@ -75,7 +75,8 @@ spec:
 and points Gitea's cache, sessions and queues at it. Without it, Gitea
 caches in memory and keeps sessions and queues in the database, which is
 fine for a single pod. With `spec.tls`, Valkey serves TLS from the same
-issuer, and with `spec.prometheus` it gets ServiceMonitors too.
+issuer, which needs Valkey operator v0.1.0 or later: older ones ignore the
+`issuerRef` it is set with. With `spec.prometheus` it gets ServiceMonitors too.
 
 `CacheReady` reports Valkey's state; without the Valkey operator's CRD it
 is False with reason `ValkeyOperatorMissing`, and the forge continues once

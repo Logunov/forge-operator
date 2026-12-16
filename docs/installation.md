@@ -23,7 +23,7 @@ Optional, for the features that use them:
 | Component | Needed for |
 |-----------|------------|
 | [cert-manager](https://cert-manager.io) | `spec.tls`, `spec.gateway.certificate`, and the chart's `certManager.enabled` |
-| [Valkey operator](https://github.com/hyperspike/valkey-operator) | `spec.valkey` |
+| [Valkey operator](https://github.com/hyperspike/valkey-operator) | `spec.valkey`; v0.1.0 or later with `spec.tls` |
 | [Prometheus operator](https://prometheus-operator.dev) | `spec.prometheus`, and the chart's `prometheus.enabled` |
 | An ingress controller | `spec.ingress` (ingress-nginx is the default class) |
 | [Gateway API](https://gateway-api.sigs.k8s.io) CRDs and an implementation | `spec.gateway` |
