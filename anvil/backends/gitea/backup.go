@@ -22,7 +22,6 @@ import (
 	"gitea.dev/models/db"
 	"gitea.dev/modules/setting"
 	"gitea.dev/modules/storage"
-	"xorm.io/xorm/schemas"
 
 	// The dump covers the tables of the model packages linked in, which
 	// register them in their init. These are all of them as of Gitea 1.27;
@@ -111,7 +110,7 @@ type Version struct {
 }
 
 // DumpDatabase streams what the dump command's db.DumpDatabase writes to a
-// file: every registered table and the version table. Streaming keeps a large
+// file, using the actual schema of known forge tables. Streaming keeps a large
 // database off the pod's ephemeral storage. It first fails if the database has
 // tables the dump would leave out.
 func (backend) DumpDatabase(ctx context.Context, w io.Writer) error {
@@ -123,17 +122,14 @@ func (backend) DumpDatabase(ctx context.Context, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	tables := make([]*schemas.Table, 0, len(beans)+1)
+	// These tables belong to Gitea releases outside the linked model version.
+	known := []string{"deleted_branch", "audit_event"}
 	for _, bean := range append(beans, &Version{}) {
 		t, err := e.TableInfo(bean)
 		if err != nil {
 			return err
 		}
-		tables = append(tables, t)
-	}
-	dumped := make([]string, 0, len(tables))
-	for _, t := range tables {
-		dumped = append(dumped, t.Name)
+		known = append(known, t.Name)
 	}
 	present, err := e.DBMetas()
 	if err != nil {
@@ -143,10 +139,10 @@ func (backend) DumpDatabase(ctx context.Context, w io.Writer) error {
 	for _, t := range present {
 		names = append(names, t.Name)
 	}
-	if err := backup.CheckTables(dumped, names); err != nil {
+	if err := backup.CheckTables(known, names); err != nil {
 		return err
 	}
-	return e.DumpTables(tables, w)
+	return e.DumpTables(present, w)
 }
 
 // store adapts a Gitea object store.

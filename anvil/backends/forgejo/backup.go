@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"sync"
 
-	"code.forgejo.org/xorm/xorm/schemas"
 	"forgejo.org/models/db"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
@@ -116,7 +115,7 @@ type Version struct {
 }
 
 // DumpDatabase streams what the dump command's db.DumpDatabase writes to a
-// file: every registered table and the version table. Streaming keeps a large
+// file, using the actual schema of known forge tables. Streaming keeps a large
 // database off the pod's ephemeral storage. It first fails if the database has
 // tables the dump would leave out.
 func (backend) DumpDatabase(ctx context.Context, w io.Writer) error {
@@ -128,17 +127,13 @@ func (backend) DumpDatabase(ctx context.Context, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	tables := make([]*schemas.Table, 0, len(beans)+1)
+	known := []string{"forgejo_version", "forgejo_migration"}
 	for _, bean := range append(beans, &Version{}) {
 		t, err := e.TableInfo(bean)
 		if err != nil {
 			return err
 		}
-		tables = append(tables, t)
-	}
-	dumped := make([]string, 0, len(tables))
-	for _, t := range tables {
-		dumped = append(dumped, t.Name)
+		known = append(known, t.Name)
 	}
 	present, err := e.DBMetas()
 	if err != nil {
@@ -148,10 +143,17 @@ func (backend) DumpDatabase(ctx context.Context, w io.Writer) error {
 	for _, t := range present {
 		names = append(names, t.Name)
 	}
-	if err := backup.CheckTables(dumped, names); err != nil {
+	// Keep the model allowlist check, but dump the actual schema so older
+	// releases do not query columns introduced by newer linked models.
+	if err := backup.CheckTables(known, names); err != nil {
 		return err
 	}
-	return e.DumpTables(tables, w)
+	// Emit foreign keys after all tables and rows, including cyclic references.
+	// SQLite cannot add constraints with ALTER TABLE; retain its existing path.
+	if string(setting.Database.Type) != "postgres" {
+		return e.DumpTables(present, w)
+	}
+	return dumpPostgres(ctx, e, present, w)
 }
 
 // store adapts a Forgejo object store.
