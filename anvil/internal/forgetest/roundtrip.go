@@ -113,6 +113,33 @@ func CheckDatabaseRoundTrip(t *testing.T, conn *sql.DB, quote func(string) strin
 		}
 		return result
 	}
+	columns := func() map[string]string {
+		t.Helper()
+		rows, err := conn.QueryContext(ctx, `SELECT table_name || '.' || column_name,
+			jsonb_build_object(
+				'type', data_type, 'udt', udt_name,
+				'length', character_maximum_length,
+				'precision', numeric_precision, 'scale', numeric_scale,
+				'nullable', is_nullable, 'default', column_default)::text
+			FROM information_schema.columns WHERE table_schema = current_schema()`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rows.Close() }()
+		result := map[string]string{}
+		for rows.Next() {
+			var key, definition string
+			if err := rows.Scan(&key, &definition); err != nil {
+				t.Fatal(err)
+			}
+			result[key] = definition
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	beforeColumns := columns()
 	beforeIndexes := indexes()
 	beforeFK := constraints()
 	before := snapshot()
@@ -135,6 +162,15 @@ func CheckDatabaseRoundTrip(t *testing.T, conn *sql.DB, quote func(string) strin
 	}
 	if !reflect.DeepEqual(beforeIndexes, indexes()) {
 		t.Error("index definitions differ after restore")
+	}
+	afterColumns := columns()
+	for key, definition := range beforeColumns {
+		if after := afterColumns[key]; after != definition {
+			t.Errorf("column %s differs after restore: before=%s after=%s", key, definition, after)
+		}
+	}
+	if len(beforeColumns) != len(afterColumns) {
+		t.Errorf("column count differs: before=%d after=%d", len(beforeColumns), len(afterColumns))
 	}
 	after := snapshot()
 	if !reflect.DeepEqual(before, after) {

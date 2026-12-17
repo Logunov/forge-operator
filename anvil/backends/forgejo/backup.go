@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"code.forgejo.org/xorm/xorm/schemas"
 	"forgejo.org/models/db"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
@@ -128,13 +129,20 @@ func (backend) DumpDatabase(ctx context.Context, w io.Writer) error {
 		return err
 	}
 	known := []string{"forgejo_version", "forgejo_migration"}
+	tables := make([]*schemas.Table, 0, len(beans)+1)
 	for _, bean := range append(beans, &Version{}) {
 		t, err := e.TableInfo(bean)
 		if err != nil {
 			return err
 		}
 		known = append(known, t.Name)
+		tables = append(tables, t)
 	}
+	if string(setting.Database.Type) == "postgres" {
+		// All metadata and data must come from the same database snapshot.
+		return dumpPostgres(ctx, e, known, w)
+	}
+	// Non-PostgreSQL databases retain the model-based dump format.
 	present, err := e.DBMetas()
 	if err != nil {
 		return err
@@ -148,12 +156,7 @@ func (backend) DumpDatabase(ctx context.Context, w io.Writer) error {
 	if err := backup.CheckTables(known, names); err != nil {
 		return err
 	}
-	// Emit foreign keys after all tables and rows, including cyclic references.
-	// SQLite cannot add constraints with ALTER TABLE; retain its existing path.
-	if string(setting.Database.Type) != "postgres" {
-		return e.DumpTables(present, w)
-	}
-	return dumpPostgres(ctx, e, present, w)
+	return e.DumpTables(tables, w)
 }
 
 // store adapts a Forgejo object store.
