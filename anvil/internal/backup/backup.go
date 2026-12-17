@@ -398,3 +398,18 @@ func tarStore(ctx context.Context, w io.Writer, store Store) (int64, error) {
 	}
 	return files, tw.Close()
 }
+
+// ContextWriter checks cancellation between writes. It cannot interrupt a blocked underlying write or query.
+func ContextWriter(ctx context.Context, w io.Writer) io.Writer { return contextWriter{ctx, w} }
+
+type contextWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (w contextWriter) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return w.w.Write(p)
+}

@@ -18,7 +18,6 @@ limitations under the License.
 package app
 
 import (
-	"context"
 	"crypto/tls"
 	"flag"
 	"log/slog"
@@ -273,7 +272,7 @@ func Run(b backend.Backend) {
 		os.Exit(1)
 	}
 
-	ctx := context.Background()
+	ctx := ctrl.SetupSignalHandler()
 	l := local.New(ctx, b)
 	go func() {
 		if err := l.Start(); err != nil {
@@ -283,7 +282,7 @@ func Run(b backend.Backend) {
 	}()
 
 	setupLog.Info("starting manager")
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	if err := mgr.Start(ctx); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}

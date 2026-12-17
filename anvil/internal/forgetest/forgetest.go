@@ -56,6 +56,12 @@ func Image(env, def string) string {
 // image, whose entrypoint writes app.ini from the GITEA__ variables before
 // it runs the command.
 func MigratedDB(t *testing.T, image, extra string) string {
+	path, _ := MigratedDBContainer(t, image, extra)
+	return path
+}
+
+// MigratedDBContainer also returns the database container for restart tests.
+func MigratedDBContainer(t *testing.T, image, extra string) (string, testcontainers.Container) {
 	t.Helper()
 	ctx := t.Context()
 
@@ -64,7 +70,7 @@ func MigratedDB(t *testing.T, image, extra string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pg, err := testcontainers.Run(ctx, postgresImage,
+	pg, err := testcontainers.Run(ctx, Image("POSTGRES_IMAGE", postgresImage),
 		network.WithNetwork([]string{"db"}, nw),
 		testcontainers.WithExposedPorts(postgresPort),
 		testcontainers.WithEnv(map[string]string{
@@ -132,5 +138,5 @@ INSTALL_LOCK = true
 	if err := os.WriteFile(path, []byte(ini), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return path
+	return path, pg
 }

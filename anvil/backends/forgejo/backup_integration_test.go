@@ -25,14 +25,13 @@ import (
 	"sync"
 	"testing"
 
-	"forgejo.org/models/db"
 	"hyperspike.io/forge-operator/anvil/internal/backup"
 	"hyperspike.io/forge-operator/anvil/internal/forgetest"
 )
 
 func TestBackupRestoreRoundTrip(t *testing.T) {
 	t.Setenv("GITEA_APP_INI", forgetest.MigratedDB(t, forgetest.Image("FORGEJO_IMAGE", defaultImage), ""))
-	t.Cleanup(db.UnsetDefaultEngine)
+	resetDBOnCleanup(t)
 	b := backend{}
 	ctx := t.Context()
 	if err := b.InitDB(ctx); err != nil {
@@ -103,7 +102,7 @@ func (w *concurrentInsertWriter) Write(p []byte) (int, error) {
 // committed during a dump cannot appear in only one of its tables.
 func TestBackupSnapshotUnderConcurrentWrites(t *testing.T) {
 	t.Setenv("GITEA_APP_INI", forgetest.MigratedDB(t, forgetest.Image("FORGEJO_IMAGE", defaultImage), ""))
-	t.Cleanup(db.UnsetDefaultEngine)
+	resetDBOnCleanup(t)
 	b := backend{}
 	ctx := t.Context()
 	if err := b.InitDB(ctx); err != nil {

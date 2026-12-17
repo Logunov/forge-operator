@@ -114,6 +114,9 @@ type Version struct {
 // database off the pod's ephemeral storage. It first fails if the database has
 // tables the dump would leave out.
 func (backend) DumpDatabase(ctx context.Context, w io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	e, err := engine(ctx)
 	if err != nil {
 		return err
@@ -142,7 +145,7 @@ func (backend) DumpDatabase(ctx context.Context, w io.Writer) error {
 	if err := backup.CheckTables(known, names); err != nil {
 		return err
 	}
-	return e.DumpTables(present, w)
+	return e.DumpTables(present, backup.ContextWriter(ctx, w))
 }
 
 // store adapts a Gitea object store.

@@ -56,17 +56,24 @@ func sanitizeInput(input string) string {
 // Reconcile reads that state of the cluster for a Local object and makes changes based on the state read
 // and what is in the Local.Spec
 func (l *Local) Start() error {
-	for {
+	for l.ctx.Err() == nil {
 		if err := l.reconcileAdminPassword(); err != nil {
 			metrics.AdminSync(metrics.ResultFailed)
 			slog.Error("unable to reconcile admin password", slog.String("error", err.Error()))
 		}
-		time.Sleep(7 * time.Second)
+		select {
+		case <-l.ctx.Done():
+			return nil
+		case <-time.After(7 * time.Second):
+		}
 	}
+	return nil
 }
 
 // Ensure ADMIN PASSWORD is reconciled
 func (l *Local) reconcileAdminPassword() error {
+	ctx, cancel := context.WithTimeout(l.ctx, 30*time.Second)
+	defer cancel()
 	username := os.Getenv("GITEA_ADMIN_USERNAME")
 	if username == "" {
 		return fmt.Errorf("GITEA_ADMIN_USERNAME is not set")
@@ -75,21 +82,24 @@ func (l *Local) reconcileAdminPassword() error {
 	if err != nil {
 		return err
 	}
-	if err := l.backend.InitDB(l.ctx); err != nil {
+	if err := l.backend.InitDB(ctx); err != nil {
 		return err
 	}
 	slog.Info("reconciling admin password", slog.String("username", sanitizeInput(username))) // #nosec G706 - sanitizeInput is used to prevent log injection
 
-	if err := l.validateAdminPassword(username, password); err == nil {
+	if err := l.validateAdminPassword(ctx, username, password); err == nil {
 		metrics.AdminSync(metrics.ResultOK)
 		return nil
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	id, err := backend.AdminID()
 	if err != nil {
 		return err
 	}
-	if err := l.backend.ResetAdmin(l.ctx, backend.Admin{ID: id, Username: username, Password: password}); err != nil {
+	if err := l.backend.ResetAdmin(ctx, backend.Admin{ID: id, Username: username, Password: password}); err != nil {
 		return err
 	}
 	slog.Warn("reset the admin account to its Secret's password, as an active admin; change the Secret, not the forge",
@@ -118,7 +128,7 @@ func adminPassword() (string, error) {
 	return "", fmt.Errorf("GITEA_ADMIN_PASSWORD is not set")
 }
 
-func (l *Local) validateAdminPassword(username, password string) error {
+func (l *Local) validateAdminPassword(ctx context.Context, username, password string) error {
 	url := "http://localhost:3000"
 	client := http.Client{}
 	if os.Getenv("GITEA_TLS") != "" {
@@ -130,7 +140,10 @@ func (l *Local) validateAdminPassword(username, password string) error {
 			},
 		}
 	}
-	req, err := http.NewRequest("GET", url+"/api/v1/user", nil)
+	if client.Transport != nil {
+		defer client.CloseIdleConnections()
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", url+"/api/v1/user", nil)
 	if err != nil {
 		return fmt.Errorf("unable to create request: %w", err)
 	}

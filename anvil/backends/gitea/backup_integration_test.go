@@ -21,13 +21,12 @@ package main
 import (
 	"testing"
 
-	"gitea.dev/models/db"
 	"hyperspike.io/forge-operator/anvil/internal/forgetest"
 )
 
 func TestBackupRestoreRoundTrip(t *testing.T) {
 	t.Setenv("GITEA_APP_INI", forgetest.MigratedDB(t, forgetest.Image("GITEA_IMAGE", defaultImage), ""))
-	t.Cleanup(db.UnsetDefaultEngine)
+	resetDBOnCleanup(t)
 	b := backend{}
 	ctx := t.Context()
 	if err := b.InitDB(ctx); err != nil {
