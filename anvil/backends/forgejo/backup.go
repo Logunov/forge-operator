@@ -116,7 +116,7 @@ type Version struct {
 }
 
 // DumpDatabase streams what the dump command's db.DumpDatabase writes to a
-// file: every registered table and the version table. Streaming keeps a large
+// file, using the actual schema of known forge tables. Streaming keeps a large
 // database off the pod's ephemeral storage. It first fails if the database has
 // tables the dump would leave out.
 func (backend) DumpDatabase(ctx context.Context, w io.Writer) error {
@@ -128,18 +128,21 @@ func (backend) DumpDatabase(ctx context.Context, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	known := []string{"forgejo_version", "forgejo_migration"}
 	tables := make([]*schemas.Table, 0, len(beans)+1)
 	for _, bean := range append(beans, &Version{}) {
 		t, err := e.TableInfo(bean)
 		if err != nil {
 			return err
 		}
+		known = append(known, t.Name)
 		tables = append(tables, t)
 	}
-	dumped := make([]string, 0, len(tables))
-	for _, t := range tables {
-		dumped = append(dumped, t.Name)
+	if string(setting.Database.Type) == "postgres" {
+		// All metadata and data must come from the same database snapshot.
+		return dumpPostgres(ctx, e, known, w)
 	}
+	// Non-PostgreSQL databases retain the model-based dump format.
 	present, err := e.DBMetas()
 	if err != nil {
 		return err
@@ -148,7 +151,9 @@ func (backend) DumpDatabase(ctx context.Context, w io.Writer) error {
 	for _, t := range present {
 		names = append(names, t.Name)
 	}
-	if err := backup.CheckTables(dumped, names); err != nil {
+	// Keep the model allowlist check, but dump the actual schema so older
+	// releases do not query columns introduced by newer linked models.
+	if err := backup.CheckTables(known, names); err != nil {
 		return err
 	}
 	return e.DumpTables(tables, w)

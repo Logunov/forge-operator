@@ -31,7 +31,11 @@ var _ backup.Restorer = backend{}
 
 // engine is the forge's database engine.
 func engine(ctx context.Context) (*xorm.Engine, error) {
-	return db.GetMasterEngine(db.GetEngine(ctx))
+	e := db.GetEngine(ctx)
+	if session, ok := e.(interface{ Engine() *xorm.Engine }); ok {
+		return session.Engine(), nil
+	}
+	return db.GetMasterEngine(e)
 }
 
 func (backend) ConfigPath() string { return anvil.AppIni() }
