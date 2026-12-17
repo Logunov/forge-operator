@@ -44,10 +44,7 @@ func adminDB(t *testing.T) (context.Context, backend, string) {
 		"\n[repository]\nROOT = "+root+"\n"))
 	ctx := t.Context()
 	b := backend{}
-	t.Cleanup(func() {
-		db.UnsetDefaultEngine()
-		dbInit.ready = false
-	})
+	resetDBOnCleanup(t)
 	if err := b.InitDB(ctx); err != nil {
 		t.Fatal(err)
 	}
