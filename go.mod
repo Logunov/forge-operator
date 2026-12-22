@@ -1,6 +1,6 @@
 module hyperspike.io/forge-operator
 
-go 1.27.0
+go 1.27.4
 
 require (
 	cloud.google.com/go/compute/metadata v0.10.0
@@ -22,7 +22,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.2
 	github.com/aws/smithy-go v1.31.2
-	github.com/cert-manager/cert-manager v1.21.3
+	github.com/cert-manager/cert-manager v1.22.0
 	github.com/cloudnative-pg/cloudnative-pg v1.31.0
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/onsi/ginkgo/v2 v2.38.0
@@ -35,7 +35,7 @@ require (
 	golang.org/x/crypto v0.62.0
 	golang.org/x/mod v0.44.0
 	google.golang.org/api v0.319.0
-	hyperspike.io/valkey-operator v0.5.0
+	hyperspike.io/valkey-operator v0.5.4
 	k8s.io/api v0.37.4
 	k8s.io/apiextensions-apiserver v0.37.4
 	k8s.io/apimachinery v0.37.4
@@ -132,7 +132,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.4.0 // indirect
 	github.com/google/cel-go v0.30.0 // indirect
 	github.com/google/flatbuffers v25.12.19+incompatible // indirect
-	github.com/google/gnostic-models v0.7.1 // indirect
+	github.com/google/gnostic-models v0.7.3 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/google/pprof v0.0.0-20261211224611-a146631e369a // indirect
 	github.com/google/s2a-go v0.1.11 // indirect
