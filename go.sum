@@ -547,8 +547,8 @@ gopkg.in/yaml.v3 v3.0.0-20200313102051-9f266ea9e77c/go.mod h1:K4uyk7z7BCEPqu6E+C
 gopkg.in/yaml.v3 v3.0.1/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
 gotest.tools/v3 v3.5.2 h1:7koQfIKdy+I8UTetycgUqXWSDwpgv193Ka+qRsmBY8Q=
 gotest.tools/v3 v3.5.2/go.mod h1:LtdLGcnqToBH83WByAAi/wiwSFCArdFIUV/xxN4pcjA=
-hyperspike.io/valkey-operator v0.5.4 h1:g9IatZcHMUpsdHf6ieTEg1N5arPYqwAClOpMaeUnStE=
-hyperspike.io/valkey-operator v0.5.4/go.mod h1:OiAanrj6u4PPAojurRNbv0s2AzO/0s86oUQGZaM30e8=
+hyperspike.io/valkey-operator v0.6.0 h1:TFVmXudUaaNR+YYoWycugTZnV5Qc+0BM4sXkooL1jyA=
+hyperspike.io/valkey-operator v0.6.0/go.mod h1:GLi75Apu1B1nst9YnvqFq4nfQFvL/VW/LPSExRMOt1I=
 k8s.io/api v0.38.0 h1:fExTVbaCwiszifvdBkSVSkuiri3Hz8bxy4oQMmJ1hRo=
 k8s.io/api v0.38.0/go.mod h1:FzBNoo1IE++8HRlmrFmpjJfnMx8BbAQnOu4VfBGkrjI=
 k8s.io/apiextensions-api v0.38.0 h1:ZQkWMfFJlLM+RVe/D2iqw5WL4Dp2hV2xuH6NFdrLBT4=
