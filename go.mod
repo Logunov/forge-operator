@@ -21,7 +21,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/kms v1.65.2
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.2
-	github.com/aws/smithy-go v1.31.2
+	github.com/aws/smithy-go v1.32.0
 	github.com/cert-manager/cert-manager v1.22.0
 	github.com/cloudnative-pg/cloudnative-pg v1.31.0
 	github.com/minio/minio-go/v7 v7.4.1
