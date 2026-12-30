@@ -83,7 +83,7 @@ jobs:
       if: matrix.module == 'anvil/backends/forgejo'
       run: make forgejo-src
     - name: golangci-lint
-      uses: golangci/golangci-lint-action@v9
+      uses: golangci/golangci-lint-action@v10
       with:
         version: latest
         working-directory: ${{ matrix.module }}
